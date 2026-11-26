@@ -178,3 +178,18 @@ It fixes two outputs of `PgBackedEnum` that were invalid:
 - Code comparing `toPg()` output or `(string) $point` with a fixed text must expect the new text.
 - `PgBox::toPg()` declares `string $type`, as `PgPoint::toPg()` and `PgCircle::toPg()` already did (it was left untyped by mistake): a `null` type, which wrote `box`, raises a `TypeError`; a `Stringable` type name is converted only in a file without `strict_types`.
 - `PgCircle::getPointConverter()` is no longer called: a subclass overriding it to change how the center is written must override `Point::__toString()` or `toPg()` instead. Such a subclass gets a silenced `E_USER_DEPRECATED` when it is built, reported by debug tools and deprecation handlers. The method is deprecated and will be removed in 6.0.
+
+## 11. Values Pomm cannot send to an untyped parameter are refused
+
+Pomm converts only `$*::type` parameters. A `$*` without a type, or a numbered `$1`, is turned into text by pgsql itself. `SimpleQueryManager` and `PreparedQuery` now check these values:
+
+| Value | 4.x sent | 5.0 |
+|---|---|---|
+| array | `'Array'`, with a PHP warning | `ConverterException` |
+| object PHP cannot turn into text (`DateTime`, `stdClass`...) | PHP `Error` | `ConverterException` |
+| resource | `'Resource id #N'` | `ConverterException` |
+| `bool`, `float` | `'1'` / `''`, the float with PHP's `precision` digits | unchanged, with a silenced `E_USER_DEPRECATED` |
+
+`null`, strings, integers, `Stringable` objects, other objects PHP turns into text (`GMP`) and enums are sent as before. Each position is noticed once per value kind (`true`, `false`, float) for a prepared query, and for a query sent through `SimpleQueryManager` (the 100 most recently sent queries are remembered).
+
+To fix a refused or noticed value, write the parameter `$*::type` (with `$*` for every parameter of the query, since Pomm numbers them), or pass the value already converted to a string, for instance for the `$*` that `Where::createWhereIn()` writes. The notices are silenced: PHP's default handler ignores them, while debug tools, deprecation loggers and PHPUnit's `ignoreSuppressionOfDeprecations="true"` report them. An error handler that throws on every error without checking `error_reporting()` ignores the `@` and therefore throws on these notices, as on any silenced deprecation.
