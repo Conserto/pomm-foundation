@@ -8,10 +8,13 @@
  * BC BREAK - Geometric converters write the given type (a domain checks its constraints) and refuse a malformed description. See UPGRADE-5.0.md
  * BC BREAK - PgBox::toPg() declares string $type, as PgPoint and PgCircle: a null type raises a TypeError
  * BC BREAK - Untyped parameters ($*, $1) refuse arrays, DateTime and resources; bool and float raise a silenced deprecation. See UPGRADE-5.0.md
+ * BC BREAK - PgArray / PgComposite read text as PostgreSQL writes it: a 'NULL' element is a string, an empty field is NULL. See UPGRADE-5.0.md
+ * BC BREAK - PgArray / PgComposite raise a ConverterException on malformed or empty text, and on a wrong number of composite fields
  * Test sessions open their own connection and are shut down after each test: they must not be shared between tests
  * Calls that ended in a PHP TypeError / Error raise a Pomm exception naming the faulty value or setting
  * Accessors that ended in a TypeError return a default: '' for SqlException error fields, null for getNotification()
  * ParameterHolder: new typed accessors getString(), getBool() and getArray()
+ * CompositeLiteral (read and write composite literals) and PgTypeName (quote type names) are public, for custom converters
  * ConverterClient::toPgStandardFormat() returns null instead of a TypeError when the converter has nothing to write
  * Docblocks typed for PHPStan level 10 (query results, configuration, Session client shortcuts)
  * The DSN parameters are marked #[\SensitiveParameter]: the password no longer shows in stack traces
@@ -35,6 +38,11 @@
  * Fix query parameter types matched by array key instead of position: with named keys, $*::type values were not converted
  * Fix Where::getValues() losing values that share a string key
  * Fix PreparedQuery parsing its SQL at every execute when it has no $* parameter
+ * Fix PgArray / PgComposite misreading elements and fields holding quotes, commas, braces or backslashes
+ * PgArray reads multidimensional arrays as nested arrays
+ * PgArray reads and writes box arrays with ';' between elements, as PostgreSQL does
+ * $*::type[][] parameters are recognised as multidimensional arrays
+ * PgArray checks the shape of a multidimensional array as PostgreSQL does: a mismatch raises a ConverterException
 
 == VERSION 4.0.5
 

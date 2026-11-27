@@ -15,11 +15,14 @@ declare(strict_types=1);
 namespace PommProject\Foundation\Tests\Unit\Converter;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\TestWith;
 use PommProject\Foundation\Converter\ConverterPooler;
 use PommProject\Foundation\Converter\PgComposite;
 use PommProject\Foundation\Exception\ConnectionException;
+use PommProject\Foundation\Exception\ConverterException;
 use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Exception\SqlException;
+use PommProject\Foundation\Session\ResultHandler;
 use PommProject\Foundation\Session\Session;
 
 #[CoversClass(PgComposite::class)]
@@ -60,9 +63,14 @@ final class PgCompositeTest extends BaseConverterTestCase
             $converter->fromPg('(3,"{pika,chu}","close)")', 'test_type', $session)
         );
         self::assertNull($converter->fromPg(null, 'test_type', $session));
+        // An empty field is SQL NULL (it used to be read ''), "" is an empty string.
         self::assertSame(
-            ['a' => null, 'b' => [], 'c' => ''],
+            ['a' => null, 'b' => [], 'c' => null],
             $converter->fromPg('(,{},)', 'test_type', $session)
+        );
+        self::assertSame(
+            ['a' => null, 'b' => null, 'c' => ''],
+            $converter->fromPg('(,,"")', 'test_type', $session)
         );
     }
 
@@ -119,14 +127,73 @@ final class PgCompositeTest extends BaseConverterTestCase
         self::assertSame('(1,,"a\\\\b")', $converter->toPgStandardFormat(['a' => 1, 'c' => 'a\\b'], 'test_type', $session));
         self::assertSame('(1,,"a\\"b")', $converter->toPgStandardFormat(['a' => 1, 'c' => 'a"b'], 'test_type', $session));
 
-        // Checked on PostgreSQL's side: fromPg() cannot read a field holding a quote or a backslash back.
+        // Checked on PostgreSQL's side, and read back by fromPg().
         foreach (['a\\b', 'a"b', '"', '\\', 'a\\"b c'] as $text) {
             $data = ['a' => 1, 'b' => ['p"q', 'r\\s'], 'c' => $text];
             $json = $session->getQueryManager()
                 ->query('select row_to_json($*::test_type)::text as j', [$data])
                 ->current();
             self::assertSame(['j' => json_encode($data)], $json, $text);
+            self::assertSame($data, $this->sendToPostgres($data, 'test_type', $session), $text);
         }
+    }
+
+    /**
+     * A field holding quotes, commas, parentheses or backslashes is read back as it was stored, without changing the
+     * other fields. It used to be split on its commas.
+     *
+     * @throws FoundationException
+     */
+    public function testReadsBackEveryField(): void
+    {
+        $session = $this->buildSession();
+
+        foreach (['a\\"",x,"', '","', '),(', '\\', '""', 'NULL', ' ', '{a,b}', "a\nb"] as $text) {
+            $data = ['a' => 2, 'b' => [$text, null, 'NULL'], 'c' => $text];
+            self::assertSame($data, $this->sendToPostgres($data, 'test_type', $session), $text);
+        }
+
+        $data = ['a' => null, 'b' => null, 'c' => ''];
+        self::assertSame($data, $this->sendToPostgres($data, 'test_type', $session));
+    }
+
+    /**
+     * A composite type without fields is written '()'.
+     *
+     * @throws FoundationException
+     */
+    public function testEmptyComposite(): void
+    {
+        $session = $this->buildSession();
+        $session->getConnection()->executeAnonymousQuery('create type pg_temp.empty_type as ()');
+        $converter = new PgComposite([]);
+
+        self::assertSame([], $converter->fromPg('()', 'empty_type', $session));
+        $row = $session->getConnection()->executeAnonymousQuery("select '()'::pg_temp.empty_type::text as t");
+        self::assertInstanceOf(ResultHandler::class, $row);
+        self::assertSame(['t' => '()'], $row->fetchRow(0));
+    }
+
+    /**
+     * @throws FoundationException
+     */
+    #[TestWith(['(1,{})'])]
+    #[TestWith(['(1,{},a,b)'])]
+    public function testRefusesWrongFieldCount(string $literal): void
+    {
+        $this->expectException(ConverterException::class);
+        $this->expectExceptionMessage('Composite type "test_type": ');
+        new PgComposite(self::STRUCTURE)->fromPg($literal, 'test_type', $this->buildSession());
+    }
+
+    /**
+     * @throws FoundationException
+     */
+    public function testRefusesMalformedLiteral(): void
+    {
+        $this->expectException(ConverterException::class);
+        $this->expectExceptionMessage('Malformed composite literal at offset 8.');
+        new PgComposite(self::STRUCTURE)->fromPg('(1,{},"x', 'test_type', $this->buildSession());
     }
 
     /**

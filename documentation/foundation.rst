@@ -404,6 +404,8 @@ Declare the type both with and without its schema: query results give the type n
 
 Even though the converters coming with Foundation cover a broad range of PostgreSQL’s types, it is possible to write custom converters as long as they implement ``ConverterInterface``. Be aware that the format of the data coming from Postgres may be configuration dependent (dates, money, number etc.). Default converters fit the default configuration set in the `Session builder`_.
 
+A custom converter for a composite type can use ``CompositeLiteral``: ``parse()`` reads a composite literal into its fields (a string each, ``null`` for SQL NULL) and ``write()`` writes fields already in PostgreSQL's text format, quoted and escaped so that PostgreSQL reads them back. ``PgTypeName::quote()`` quotes a type name mixing upper and lower case (``MyType`` gives ``"MyType"``), for ``NULL::type`` or ``ROW(…)::type``: it does not escape, give it type names from the code.
+
 
 Inspector pooler
 ~~~~~~~~~~~~~~~~

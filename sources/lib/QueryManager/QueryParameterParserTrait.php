@@ -55,8 +55,9 @@ trait QueryParameterParserTrait
      */
     public function getParametersType(mixed $string): array
     {
+        // Any number of [] for a multidimensional array ($*::int4[][]).
         // @phpstan-ignore cast.string (any value is cast to a query string, as it always was)
-        preg_match_all('/\$\*(?:::([\w\."]+(?:\[\])?))?/', (string) $string, $matches);
+        preg_match_all('/\$\*(?:::([\w\."]+(?:\[\])*))?/', (string) $string, $matches);
 
         return str_replace('"', '', $matches[1]);
     }

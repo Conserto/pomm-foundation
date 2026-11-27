@@ -13,7 +13,6 @@ namespace PommProject\Foundation\Converter;
 
 use PommProject\Foundation\Exception\ConverterException;
 use PommProject\Foundation\Exception\FoundationException;
-use PommProject\Foundation\Internal\PgTypeName;
 use PommProject\Foundation\Session\Session;
 
 /**
@@ -36,6 +35,8 @@ class PgComposite extends ArrayTypeConverter
     }
 
     /**
+     * Quotes and escapes are read as PostgreSQL writes them, and an empty field is SQL NULL.
+     *
      * @throws FoundationException
      * @see ConverterInterface
      *
@@ -47,7 +48,18 @@ class PgComposite extends ArrayTypeConverter
             return null;
         }
 
-        $values = str_getcsv(stripcslashes(trim($data, '()')), escape: "\\");
+        $values = CompositeLiteral::parse($data);
+
+        // A composite without fields is written '()', which reads as one empty field.
+        if ($this->structure === [] && $values === [null]) {
+            $values = [];
+        }
+
+        if (count($values) !== count($this->structure)) {
+            throw new ConverterException(
+                sprintf('Composite type "%s": %d fields read, %d expected.', $type, count($values), count($this->structure))
+            );
+        }
 
         return $this->convertArrayFromPg(array_combine(array_keys($this->structure), $values), $session);
     }
@@ -83,21 +95,7 @@ class PgComposite extends ArrayTypeConverter
 
         $data = $this->checkArray($data);
 
-        return
-            sprintf(
-                "(%s)",
-                implode(',', array_map(
-                    // A field is quoted when it contains a separator, parentheses, a quote or a backslash (an escape
-                    // character in a record literal), both escaped.
-                    fn (?string $val): string => match (true) {
-                        null === $val => '',
-                        '' === $val => '""',
-                        preg_match('/[,\s()"\\\\]/', $val) === 1 => sprintf('"%s"', addcslashes($val, '"\\')),
-                        default => $val,
-                    },
-                    $this->convertArrayToPgStandardFormat($data, $session)
-                ))
-            );
+        return CompositeLiteral::write($this->convertArrayToPgStandardFormat($data, $session));
     }
 
     /**

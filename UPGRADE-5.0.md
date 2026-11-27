@@ -193,3 +193,23 @@ Pomm converts only `$*::type` parameters. A `$*` without a type, or a numbered `
 `null`, strings, integers, `Stringable` objects, other objects PHP turns into text (`GMP`) and enums are sent as before. Each position is noticed once per value kind (`true`, `false`, float) for a prepared query, and for a query sent through `SimpleQueryManager` (the 100 most recently sent queries are remembered).
 
 To fix a refused or noticed value, write the parameter `$*::type` (with `$*` for every parameter of the query, since Pomm numbers them), or pass the value already converted to a string, for instance for the `$*` that `Where::createWhereIn()` writes. The notices are silenced: PHP's default handler ignores them, while debug tools, deprecation loggers and PHPUnit's `ignoreSuppressionOfDeprecations="true"` report them. An error handler that throws on every error without checking `error_reporting()` ignores the `@` and therefore throws on these notices, as on any silenced deprecation.
+
+## 12. Arrays and composite types are read as PostgreSQL writes them
+
+`PgArray::fromPg()` and `PgComposite::fromPg()` used to split the text on its commas and strip its quotes and backslashes without following PostgreSQL's rules. They now read it as PostgreSQL does:
+
+- An array element holding a quote, a comma, a brace or a backslash, and a composite field holding a quote, a comma, a parenthesis or a backslash, are read back as they were stored. They could be cut, merged with the next one or have their backslashes removed.
+- An array element `'NULL'` is the string `'NULL'`: only an unquoted `NULL` is SQL NULL. It used to be read `null`.
+- An empty composite field is SQL NULL and is read `null`; `""` is an empty string. A text field that is NULL used to be read `''`.
+- A multidimensional array is read as nested arrays (`{{1,2},{3,4}}` gives `[[1, 2], [3, 4]]`); it used to give elements such as `'2}'`. Sub-arrays that are all empty read as an empty array, as PostgreSQL reads them. An array with lower bounds other than 1 (`[0:1]={1,2}`) is read as a list starting at 0.
+- A `box[]`, or an array of a domain over `box` converted by `PgBox`, is read and written with `;` between elements, as PostgreSQL does.
+- A text that is not an array or composite literal, an empty text included, or a composite with another number of fields than its structure, raises a `ConverterException`. It used to give wrong values or a `ValueError` (an empty text gave the array `[null]`). A NULL value is `null`, never `''`: a row converter must pass `null` for a NULL field.
+
+Writing a multidimensional array changes too:
+
+- `$*::int4[][]` is recognised as a two-dimensional array parameter (only one `[]` was).
+- The number of dimensions comes from the data, up to the declared one. A flat array given for `$*::int4[][]` is still a one-dimensional array, which PostgreSQL accepts (not for elements whose PHP value is an array, such as `jsonb`, `hstore`, `ltree` or a composite type: declare as many `[]` as the data has levels); `toPg([null], 'int4[][]')` now stores `{NULL}` instead of `{}`, as the text form always did.
+- The shape is checked as PostgreSQL checks it, with a `ConverterException` instead of an SQL error: sub-arrays of different sizes (`[[1, 2], [3]]`, `[[1, 2], []]`), values next to sub-arrays (`[[1], 2]`), and a `NULL` sub-array next to one with elements (`[[1, 2], null]`). `toPg()` takes a `NULL` sub-array as an empty one, as `ARRAY[]` does; the text form of a parameter refuses it, as an array literal does.
+- PostgreSQL gives an array column the same type (`int4[]`) whatever its number of dimensions: write a nested array with `$*::int4[][]`, since with `int4[]` each sub-array goes to the element converter (`jsonb`, `hstore`, `ltree` or composite elements are PHP arrays themselves).
+
+Code that worked around the former reading (turning `null` back into `'NULL'`, unescaping backslashes, reading `''` for a NULL text field) must drop the workaround.
