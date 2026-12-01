@@ -224,7 +224,7 @@ The ``connection:configuration`` parameter contains a hashmap of postgresql sett
 - ``standard_conforming_strings`` (string) default: ``true``
 
 
-The ``connection:persist`` parameter allows persistent connections to the database (see `pg_connect() documentation <https://www.php.net/manual/en/function.pg-pconnect.php>`_). The default setting is to not use persistent connections. Before enabling this setting, please be sure that you want this option turned on and know the caveats it brings.
+The ``connection:persist`` parameter allows persistent connections to the database (see `pg_pconnect() documentation <https://www.php.net/manual/en/function.pg-pconnect.php>`_). The default setting is to not use persistent connections. Before enabling this setting, please be sure that you want this option turned on and know the caveats it brings (see `persistent connections <https://www.php.net/manual/en/features.persistent-connections.php>`_): Pomm resets a persistent connection when a session opens it (a transaction left open is rolled back, then ``DISCARD ALL``, and notifications already received are dropped), but what a closed session left stays on the connection until then: keep the default in long-running workers. Run one session per DSN at a time in a process: sessions on the same DSN share the same connection, hence one transaction.
 
 **dsn** is the only mandatory parameter, it is used to connect to the Postgresql database. The syntax is the following::
 

@@ -83,7 +83,7 @@ Do not try to factor this into a shared helper by forcing a single caching polic
 
 Tests extending `Tester\VanillaSessionTestCase` or `Tester\FoundationSessionTestCase` get a `buildSession()` method; subclasses must implement `initializeSession(Session $session)` (where fixture clients are typically registered). Both helpers are part of the library's public API — downstream packages (model-manager, etc.) subclass them for their own test suites.
 
-The helpers force `connection:persist => true` so each call to `buildSession()` opens a fresh `pg_connect(..., FORCE_NEW)` backend. Without this, PHPUnit's single-process execution would reuse `pg_pconnect`'s pooled connection across tests and leak prepared statements.
+The helpers force `connection:persist => false` so each call to `buildSession()` opens a fresh `pg_connect(..., FORCE_NEW)` backend, whatever the test configuration says. With `true` (`pg_pconnect`), PHPUnit's single-process execution would share one backend across tests and leak prepared statements.
 
 Fixtures live in `sources/tests/Fixture/`.
 

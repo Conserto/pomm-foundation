@@ -14,11 +14,13 @@ namespace PommProject\Foundation\Tests\Unit\Session;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Exception\SqlException;
 use PommProject\Foundation\Session\Connection;
+use PommProject\Foundation\Session\ConnectionConfigurator;
 use PommProject\Foundation\Session\ResultHandler;
 
 #[CoversClass(Connection::class)]
@@ -148,7 +150,7 @@ final class ConnectionTest extends TestCase
     public function testConnectionErrorMessageMasksPassword(): void
     {
         // Port 1 refuses the connection; the password decodes to 'S3cr et'.
-        $connection = new Connection('pgsql://user:S3cr%20et@127.0.0.1:1/dbname', persist: true);
+        $connection = new Connection('pgsql://user:S3cr%20et@127.0.0.1:1/dbname');
 
         // pg_connect() raises a PHP warning on failure, on top of the ConnectionException under test.
         set_error_handler(static fn (): bool => true, \E_WARNING);
@@ -196,10 +198,7 @@ final class ConnectionTest extends TestCase
      */
     private function getConnection(): Connection
     {
-        return new Connection(
-            $this->getDsn(),
-            persist: true,
-        );
+        return new Connection($this->getDsn());
     }
 
     private function getDsn(): string
@@ -212,13 +211,157 @@ final class ConnectionTest extends TestCase
     }
 
     /**
+     * connection:persist works as documented: false opens a new backend for each connection, true reuses a persistent
+     * one (they used to be the other way round). Two new connections are open at the same time, so their backends
+     * differ. A persistent connection is closed before the next one is opened: only a persistent backend survives
+     * pg_close(), so the same pid proves the persistence. Run in its own process, so the persistent backend does not
+     * outlive the test.
+     *
+     * @throws FoundationException
+     */
+    #[RunInSeparateProcess]
+    public function testPersistReusesTheBackend(): void
+    {
+        if (!filter_var(ini_get('pgsql.allow_persistent'), \FILTER_VALIDATE_BOOLEAN)) {
+            self::markTestSkipped('pgsql.allow_persistent is off: pg_pconnect() opens ordinary connections.');
+        }
+
+        $first = new Connection($this->getDsn());
+        $second = new Connection($this->getDsn());
+
+        try {
+            self::assertNotSame($this->backendPid($first), $this->backendPid($second));
+        } finally {
+            $first->close();
+            $second->close();
+        }
+
+        $pids = [];
+
+        foreach ([1, 2] as $ignored) {
+            $connection = new Connection($this->getDsn(), persist: true);
+
+            try {
+                $pids[] = $this->backendPid($connection);
+            } finally {
+                $connection->close();
+            }
+        }
+
+        self::assertSame($pids[0], $pids[1]);
+    }
+
+    /**
+     * A persistent connection is reset when a session opens it: what an earlier session left without closing it (a
+     * request that died: a transaction, a prepared statement, a temporary table, a LISTEN and a notification already
+     * received, a setting) does not carry over.
+     *
+     * @throws FoundationException
+     */
+    #[RunInSeparateProcess]
+    public function testPersistentConnectionIsResetWhenOpened(): void
+    {
+        if (!filter_var(ini_get('pgsql.allow_persistent'), \FILTER_VALIDATE_BOOLEAN)) {
+            self::markTestSkipped('pgsql.allow_persistent is off: pg_pconnect() opens ordinary connections.');
+        }
+
+        // The earlier session, left as a request that died leaves it: on the same persistent connection, not closed.
+        $earlier = pg_pconnect(new ConnectionConfigurator($this->getDsn())->getConnectionString());
+        self::assertInstanceOf(\PgSql\Connection::class, $earlier);
+        // The notification is sent to the connection itself: libpq holds it until it is read. The prepared statement
+        // and the temporary table are created outside the transaction, so that the rollback alone does not drop them.
+        foreach ([
+            "listen pomm_leftover; notify pomm_leftover, 'old'",
+            "prepare pomm_leftover as select 1; create temporary table pomm_leftover (i int); set pomm.leftover = 'x'",
+            'begin',
+        ] as $sql) {
+            self::assertNotFalse(pg_query($earlier, $sql), $sql);
+        }
+
+        $left = pg_query(
+            $earlier,
+            "select count(*) as prepared, to_regclass('pg_temp.pomm_leftover') is null as dropped,"
+            . " current_setting('pomm.leftover', true) as setting"
+            . " from pg_prepared_statements where name = 'pomm_leftover'"
+        );
+        self::assertNotFalse($left);
+        self::assertSame(['prepared' => '1', 'dropped' => 'f', 'setting' => 'x'], pg_fetch_assoc($left));
+        self::assertSame(\PGSQL_TRANSACTION_INTRANS, pg_transaction_status($earlier));
+
+        $connection = new Connection($this->getDsn(), persist: true);
+
+        try {
+            self::assertSame((string) pg_get_pid($earlier), $this->backendPid($connection));
+            self::assertSame(\PGSQL_TRANSACTION_IDLE, $connection->getTransactionStatus());
+            $result = $connection->executeAnonymousQuery(
+                "select count(*) as prepared, to_regclass('pg_temp.pomm_leftover') is null as dropped,"
+                . " coalesce(current_setting('pomm.leftover', true), '') as setting"
+                . " from pg_prepared_statements where name = 'pomm_leftover'"
+            );
+            self::assertInstanceOf(ResultHandler::class, $result);
+            self::assertSame(['prepared' => '0', 'dropped' => 't', 'setting' => ''], $result->fetchRow(0));
+            self::assertNull($connection->getNotification());
+            // The LISTEN is gone too: a new notification on the channel does not come back.
+            $connection->executeAnonymousQuery("notify pomm_leftover, 'new'");
+            self::assertNull($connection->getNotification());
+        } finally {
+            $connection->close();
+        }
+    }
+
+    /**
+     * A connection whose settings could not be applied is not used: the next query tries to open it again instead of
+     * running on a connection without Pomm's settings.
+     *
+     * @throws FoundationException
+     */
+    public function testConnectionNotUsedWhenSettingsFail(): void
+    {
+        $connection = new Connection($this->getDsn(), configuration: ['datestyle' => 'not a style']);
+
+        // pg_query() raises a PHP warning on failure, on top of the exception under test.
+        set_error_handler(static fn (): bool => true, \E_WARNING);
+
+        try {
+            foreach ([1, 2] as $attempt) {
+                try {
+                    $connection->executeAnonymousQuery('select 1');
+                    self::fail(sprintf('Attempt %d ran on a connection without its settings.', $attempt));
+                } catch (FoundationException $exception) {
+                    self::assertStringContainsString('Error while applying settings', $exception->getMessage());
+                    // PostgreSQL's own message tells why.
+                    self::assertStringContainsString('DateStyle', $exception->getMessage());
+                }
+
+                self::assertSame(Connection::CONNECTION_STATUS_NONE, $connection->getConnectionStatus());
+            }
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * @throws FoundationException
+     */
+    private function backendPid(Connection $connection): string
+    {
+        $result = $connection->executeAnonymousQuery('select pg_backend_pid() as pid');
+        self::assertInstanceOf(ResultHandler::class, $result);
+        $row = $result->fetchRow(0);
+        // A raw result: the pid comes as text.
+        self::assertIsString($row['pid'] ?? null);
+
+        return $row['pid'];
+    }
+
+    /**
      * Before any query, no connection is open: no transaction and no notification (they used to end in a TypeError).
      *
      * @throws FoundationException propagated from Connection's constructor
      */
     public function testStatusWithoutOpenConnection(): void
     {
-        $connection = new Connection($this->getDsn(), persist: true);
+        $connection = new Connection($this->getDsn());
 
         self::assertSame(Connection::CONNECTION_STATUS_NONE, $connection->getConnectionStatus());
         self::assertSame(\PGSQL_TRANSACTION_UNKNOWN, $connection->getTransactionStatus());
