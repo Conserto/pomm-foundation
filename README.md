@@ -12,12 +12,12 @@
  * PHP 8.4+ required (upstream targeted PHP 8.1).
  * Rector-driven modernization of type declarations and PHP 8.x syntax.
  * Extra converters and enum compatibility: `PgEnum` (backed and pure enums), enum-aware `PgString` / `PgInteger` / `PgFloat`.
- * Active CI on PHP 8.4 and 8.5.
+ * Active CI on PHP 8.4, 8.5 and 8.6.
  * See [CHANGELOG](CHANGELOG) for the detailed release history.
 
 ## What is Foundation ?
 
-Foundation is the main block of Pomm database framework. It makes clients able to communicate either with the database or with each others through a session. One of these clients -- the query manager -- can make Foundation to be used as DBAL replacement. If you are looking for a library to use PostgreSQL in your web development, you might want to look at [Pomm’s model manager](https://github.com/pomm-project/ModelManager). If you want to create a custom database access layer or just perform SQL queries, Foundation is the right tool.
+Foundation is the main block of Pomm database framework. It makes clients able to communicate either with the database or with each others through a session. One of these clients -- the query manager -- can make Foundation to be used as DBAL replacement. If you are looking for a library to use PostgreSQL in your web development, you might want to look at [Pomm’s model manager](https://github.com/Conserto/pomm-model-manager). If you want to create a custom database access layer or just perform SQL queries, Foundation is the right tool.
 
 Foundation provides out of the box:
 
@@ -43,6 +43,10 @@ composer require conserto/pomm-foundation
 ```
 
 **Note:** It is important the PHP configuration file defines the correct [timezone](http://php.net/manual/en/datetime.configuration.php) setting. Pomm also sets the PostgreSQL connection to this timezone to prevent time shifts between the application and the database.
+
+## Upgrading to 5.0
+
+Version 5.0 brings breaking changes (test framework, converters following PostgreSQL, `connection:persist`...): read [UPGRADE-5.0.md](UPGRADE-5.0.md) before upgrading, and the [CHANGELOG](CHANGELOG) for the full list.
 
 ## Documentation
 

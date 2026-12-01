@@ -10,7 +10,7 @@ Overview
 Foundation is a light, fast and versatile PHP PostgreSQL database framework. It can either be used on its own (to replace a DBAL for example) or to build a more complex `model manager`_. It is the first stone of `Pomm project`_ version 2.
 
 ..  _`Pomm project`: https://github.com/pomm-project
-..  _`model manager`: https://github.com/pomm-project/ModelManager
+..  _`model manager`: https://github.com/Conserto/pomm-model-manager
 
 Foundation manages relations between a database *connection* and *clients* through *sessions*. It consists of several classes to configure, open, deal with and close *sessions*.
 
@@ -216,7 +216,7 @@ The ``dsn`` is the only mandatory parameter expected by the builder but more par
 - ``class:session`` (string) default:  ``\PommProject\Foundation\Session\Session``
 - ``connection:persist`` (bool) default: ``false``
 
-The ``connection:configuration`` parameter contains a hashmap of postgresql settings (see `postgresql documentation <http://www.postgresql.org/docs/9.1/static/runtime-config-client.html>`_). The default settings are the following:
+The ``connection:configuration`` parameter contains a hashmap of postgresql settings (see `postgresql documentation <https://www.postgresql.org/docs/current/runtime-config-client.html>`_). The default settings are the following:
 
 - ``bytea_output``                (string) default: ``hex``
 - ``intervalstyle``               (string) default: ``ISO_8601``
@@ -239,7 +239,7 @@ Examples::
 
 
 :Note:
-    The Pgsql library is sensible to environment variables ``PGHOST`` ``PGPORT`` (see `the documentation <http://www.postgresql.org/docs/9.1/static/libpq-envars.html>`_). When using PHP from the command line (or the built-in web server), theses variables will have an impact if they are not overridden by some of the DSN’s parameters.
+    The Pgsql library is sensible to environment variables ``PGHOST`` ``PGPORT`` (see `the documentation <https://www.postgresql.org/docs/current/libpq-envars.html>`_). When using PHP from the command line (or the built-in web server), theses variables will have an impact if they are not overridden by some of the DSN’s parameters.
 
 :Note:
     The host part may be a path on the local file system surrounded by the ``!`` character. When this is the case, the Unix socket present in the given directory is used to connect to the database.
@@ -299,6 +299,8 @@ Session
 *Session* is the keystone of the Foundation package. It provides a *connection* API to *clients*. To be able to do this, *clients* must register to the *session* using the ``registerClient(ClientInterface)`` method. The *session* adds the *client* in the *client pool*. In exchange, it injects itself in the *client* using the ``initialize(Session)`` method (see `Client`_). Starting from this, the *client* can use the *connection* and other *clients*.
 
 *Clients* are accessed using the ``getClient($type, $identifier)`` method. If no clients match the corresponding type and identifier, ``null`` is returned. This can be a problem because the Client must then be instantiated and registered to the Session. This is the role of the *client poolers* (aka *poolers*). *Poolers* are, in a way, *clients* manager for a given type. Not all types need a *pooler*, for example, the ``fixture`` clients type manage database test structures and data. They are here to create tables and types needed by tests on startup and to drop them on shutdown. Alternatively, the `prepared query pooler`_ takes the SQL query as client identifier. If the given query has already been performed, it is re used. Otherwise, a new statement is prepared and then executed. When the *connection* goes down, all statements are deallocated.
+
+A *session* closes its *connection* when it is destroyed: keep a reference to the *session* as long as its *connection* is in use. If only the *connection* is kept, destroying the *session* closes it if it is open: the next query raises ``Connection has been closed``, and a transaction in progress is lost.
 
 Some *clients* may use *clients* from different types using their respective *poolers*. For example, the ``PreparedQueryManager`` *client* uses the `query manager pooler`_ and then the `converter pooler`_.
 
@@ -401,6 +403,12 @@ Declare the type both with and without its schema: query results give the type n
             ->addTypeToConverter('String', 'public.mood')
             ;
     }
+
+Array types are handled by ``PgArray``:
+
+- A type name ending with ``[]`` or starting with ``_`` (PostgreSQL's name of an array type, ``_int4``) is given to the array converter: a type of your own whose name starts with ``_`` cannot have its own converter.
+- A converter client obtained for an array type (``status[]``) must be given the type explicitly, to read or to write: without it, it raises a ``ConverterException`` for any array holding values.
+- Elements are separated by ``,``, or by ``;`` for ``box`` and a domain converted by ``PgBox``, as PostgreSQL does. A base type declared with another ``DELIMITER`` is not supported.
 
 Even though the converters coming with Foundation cover a broad range of PostgreSQL’s types, it is possible to write custom converters as long as they implement ``ConverterInterface``. Be aware that the format of the data coming from Postgres may be configuration dependent (dates, money, number etc.). Default converters fit the default configuration set in the `Session builder`_.
 
@@ -509,6 +517,12 @@ If no client class is provided, the default ``PommProject\Foundation\QueryManage
         );
 
 The example above shows how to pass simple but also complex parameters like geomtric types and arrays.
+
+The type is read as a single word, which may hold a schema and quotes, followed by any number of ``[]``:
+
+- A type name made of several words is cut at its first word: ``$*::double precision`` raises ``No converter registered for type 'double'``, and ``$*::timestamp with time zone`` is converted by the converter of ``timestamp``. Use the one-word names (``float8``, ``timestamptz``, ``varchar``).
+- Quotes are removed from the name to find its converter: ``$*::"STATUS"`` looks for a converter registered as ``STATUS``. The query itself is sent unchanged.
+- A nested PHP array is a sub-array whatever the number of ``[]`` (``$*::int4[]`` takes ``[[1, 2], [3, 4]]``), except for elements whose value is a PHP array (``jsonb``, ``hstore``, ``ltree``, composite types): give them as many ``[]`` as the data has levels (``$*::jsonb[][]``).
 
 Adding custom poolers and clients
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -24,6 +24,16 @@ use PommProject\Foundation\Where;
  * @author    Grégoire HUBERT
  * @license   X11 {@link http://opensource.org/licenses/mit-license.php}
  * @see       Client
+ *
+ * @phpstan-type FieldInfo array{
+ *     name: string,
+ *     type: string,
+ *     default: ?string,
+ *     is_notnull: bool,
+ *     comment: ?string,
+ *     position: int,
+ *     is_primary: bool,
+ * }
  */
 class Inspector extends Client
 {
@@ -55,7 +65,8 @@ class Inspector extends Client
                 d.description as "comment",
                 count(c)      as "relations"
             from pg_catalog.pg_namespace n
-                left join pg_catalog.pg_description d on n.oid = d.objoid
+                left join pg_catalog.pg_description d on
+                    n.oid = d.objoid and d.classoid = 'pg_catalog.pg_namespace'::regclass and d.objsubid = 0
                 left join pg_catalog.pg_class c on
                     c.relnamespace = n.oid and c.relkind in ('r', 'v')
             where :condition
@@ -99,13 +110,14 @@ class Inspector extends Client
     }
 
     /**
-     * Get table's field information. If no fields are found, null is returned.
+     * Get table's field information, in column order: an empty iterator when the relation has no field or does not
+     * exist. default is the default expression, or the generation expression of a generated column, as SQL text.
      *
      * @throws FoundationException
      *
-     * @return ConvertedResultIterator<array{name: string, type: string, default: mixed, is_notnull: bool, comment: ?string, is_primary: bool}>
+     * @return ConvertedResultIterator<FieldInfo>
      */
-    public function getTableFieldInformation(int $oid): ?ConvertedResultIterator
+    public function getTableFieldInformation(int $oid): ConvertedResultIterator
     {
         $sql = <<<SQL
             select
@@ -118,12 +130,13 @@ class Inspector extends Client
                 att.attnotnull   as "is_notnull",
                 dsc.description  as "comment",
                 att.attnum       as "position",
-                att.attnum = any(ind.indkey) as "is_primary"
+                coalesce(att.attnum = any((ind.indkey::int2[])[0:ind.indnkeyatts - 1]), false) as "is_primary"
             from
               pg_catalog.pg_attribute att
                 join pg_catalog.pg_type  typ  on att.atttypid = typ.oid
                 join pg_catalog.pg_class cla  on att.attrelid = cla.oid
-                left join pg_catalog.pg_description dsc on cla.oid = dsc.objoid and att.attnum = dsc.objsubid
+                left join pg_catalog.pg_description dsc on
+                    cla.oid = dsc.objoid and dsc.classoid = 'pg_catalog.pg_class'::regclass and att.attnum = dsc.objsubid
                 left join pg_catalog.pg_attrdef def     on att.attrelid = def.adrelid and att.attnum = def.adnum
                 left join pg_catalog.pg_index ind       on cla.oid = ind.indrelid and ind.indisprimary
                 left join pg_catalog.pg_namespace name  on typ.typnamespace = name.oid
@@ -137,7 +150,7 @@ class Inspector extends Client
             ->andWhere('not att.attisdropped');
 
         // Row shape given by the SQL above, which PHPStan cannot read.
-        /** @var ConvertedResultIterator<array{name: string, type: string, default: mixed, is_notnull: bool, comment: ?string, is_primary: bool}> $iterator */
+        /** @var ConvertedResultIterator<FieldInfo> $iterator */
         $iterator = $this->executeSql($sql, $where);
 
         return $iterator;
@@ -188,7 +201,7 @@ class Inspector extends Client
                     from
                         pg_catalog.pg_attribute att
                             join pg_catalog.pg_index ind on
-                                att.attrelid = ind.indrelid and att.attnum = any(ind.indkey)
+                                att.attrelid = ind.indrelid and att.attnum = any((ind.indkey::int2[])[0:ind.indnkeyatts - 1])
                     where
                         :condition
                     order by att.attnum asc
@@ -242,7 +255,7 @@ class Inspector extends Client
             from
                 pg_catalog.pg_class cl
                     left join pg_catalog.pg_description des on
-                        cl.oid = des.objoid and des.objsubid = 0
+                        cl.oid = des.objoid and des.classoid = 'pg_catalog.pg_class'::regclass and des.objsubid = 0
             where :condition
             order by name asc
             SQL;
@@ -255,7 +268,7 @@ class Inspector extends Client
     }
 
     /**
-     * Return the comment on a table if set. Null otherwise.
+     * Return the comment on a table if set, null otherwise: the comments on its columns are not the table's.
      *
      * @throws FoundationException
      */
@@ -265,7 +278,9 @@ class Inspector extends Client
             select description from pg_catalog.pg_description where :condition
             SQL;
 
-        $where    = Where::create('objoid = $*', [$tableOid]);
+        $where    = Where::create('objoid = $*', [$tableOid])
+            ->andWhere("classoid = 'pg_catalog.pg_class'::regclass")
+            ->andWhere('objsubid = 0');
         // Row shape given by the SQL above, which PHPStan cannot read.
         /** @var ConvertedResultIterator<array{description: ?string}> $iterator */
         $iterator = $this->executeSql($sql, $where);

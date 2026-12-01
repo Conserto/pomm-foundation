@@ -86,11 +86,37 @@ final class InspectorTest extends FoundationSessionTestCase
 
         $simpleInfo = $this->getInspector()
             ->getTableFieldInformation($this->getTableOid('with_simple_pk'));
-        self::assertNotNull($simpleInfo);
         self::assertSame(
             ['int4', 'inspector_test._someone', '_timestamptz'],
             $simpleInfo->slice('type')
         );
+    }
+
+    /**
+     * Every field of a table without primary key has is_primary false, not null; the row holds the documented keys.
+     *
+     * @throws FoundationException from getInspector() / getTableFieldInformation()
+     */
+    public function testGetTableFieldInformationWithoutPrimaryKey(): void
+    {
+        $info = $this->getInspector()->getTableFieldInformation($this->getTableOid('no_pk'));
+
+        self::assertNotSame([], $info->slice('name'));
+        self::assertSame(array_fill(0, $info->count(), false), $info->slice('is_primary'));
+        self::assertSame(
+            ['name', 'type', 'default', 'is_notnull', 'comment', 'position', 'is_primary'],
+            array_keys($info->get(0))
+        );
+    }
+
+    /**
+     * A relation that does not exist gives an empty iterator, not null.
+     *
+     * @throws FoundationException from getInspector() / getTableFieldInformation()
+     */
+    public function testGetTableFieldInformationOfUnknownRelation(): void
+    {
+        self::assertTrue($this->getInspector()->getTableFieldInformation(0)->isEmpty());
     }
 
     /**
@@ -109,6 +135,23 @@ final class InspectorTest extends FoundationSessionTestCase
             ['another_id', 'with_complex_pk_id'],
             $inspector->getPrimaryKey($this->getTableOid('with_complex_pk'))
         );
+    }
+
+    /**
+     * Columns a primary key INCLUDEs are not part of it: getPrimaryKey() leaves them out and is_primary is false.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testPrimaryKeyLeavesOutIncludedColumns(): void
+    {
+        $this->getSession()->getConnection()->executeAnonymousQuery(
+            'create table inspector_test.with_include_pk (a int4, b int4, c int4, primary key (c, a) include (b))'
+        );
+        $oid = $this->getTableOid('with_include_pk');
+        $inspector = $this->getInspector();
+
+        self::assertSame(['c', 'a'], $inspector->getPrimaryKey($oid));
+        self::assertSame([true, false, true], $inspector->getTableFieldInformation($oid)->slice('is_primary'));
     }
 
     /**
@@ -178,13 +221,18 @@ final class InspectorTest extends FoundationSessionTestCase
     }
 
     /**
-     * @throws FoundationException from getInspector() / getTableComment() / getTableOid()
+     * A table's comment, not the comment on one of its columns: with_complex_pk has only a column comment.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
      */
     public function testGetTableComment(): void
     {
         $inspector = $this->getInspector();
+        $this->getSession()->getConnection()
+            ->executeAnonymousQuery("comment on column inspector_test.no_pk.a_boolean is 'Column comment'");
 
         self::assertNull($inspector->getTableComment($this->getTableOid('with_simple_pk')));
+        self::assertNull($inspector->getTableComment($this->getTableOid('with_complex_pk')));
         self::assertSame(
             'This table has no primary key',
             $inspector->getTableComment($this->getTableOid('no_pk'))

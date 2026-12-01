@@ -158,4 +158,14 @@ final class PgNumRangeTest extends BaseConverterTestCase
         $this->expectExceptionMessage('malformed range literal');
         $session->getConnection()->executeAnonymousQuery('select ' . $sql);
     }
+
+    /**
+     * The range pattern also matches bounds that are not numbers ('1.2.3'): refused instead of read in part.
+     */
+    public function testRefusesBoundThatIsNotANumber(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage("Could not parse range bound '1.2.3'.");
+        new NumRange('[1.2.3,4)');
+    }
 }
