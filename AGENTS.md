@@ -89,6 +89,7 @@ Fixtures live in `sources/tests/Fixture/`.
 
 ## Conventions
 
+- Every parameter, of functions, methods and closures, has a native type (`mixed` when nothing narrower fits); a `@param` docblock only refines it. PHPStan reads the docblock and does not report a missing native type.
 - PHP strict types are expected everywhere. The minimum PHP version and extension constraints live in [`composer.json`](./composer.json).
 - Modern PHP syntax is enforced by Rector — see [`rector.php`](./rector.php) for the active sets and skipped rules.
 - Static analysis level and scope are defined in [`phpstan.neon`](./phpstan.neon) (library and tests, both at the configured level).

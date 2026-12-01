@@ -209,7 +209,7 @@ class PreparedQuery extends Client
                 $converter = $converterClient->getConverter();
 
                 $this->converters[$index] =
-                    fn ($value) => $converter->toPgStandardFormat($value, $type, $this->getSession());
+                    fn (mixed $value) => $converter->toPgStandardFormat($value, $type, $this->getSession());
             }
         }
 
