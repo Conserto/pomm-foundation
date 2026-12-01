@@ -73,6 +73,15 @@ final class ConnectionConfiguratorTest extends TestCase
             "bad protocol information 'mysql' in dsn 'mysql://user@aHost/dbname'. Pomm does only support 'pgsql' for now.",
         ];
         yield 'no scheme' => ['user:p4ssW0rD@aHost/dbname', 'Could not parse DSN "user:****@aHost/dbname".'];
+        // libpq would cut the connection string at the NUL: refused, the message masking the password.
+        yield 'NUL in user' => [
+            'pgsql://us%00er:p4ssW0rD@aHost/dbname',
+            "User in dsn 'pgsql://us%00er:****@aHost/dbname' contains a NUL byte.",
+        ];
+        yield 'NUL in password' => [
+            'pgsql://user:p4ss%00W0rD@aHost/dbname',
+            "Password in dsn 'pgsql://user:****@aHost/dbname' contains a NUL byte.",
+        ];
     }
 
     /**

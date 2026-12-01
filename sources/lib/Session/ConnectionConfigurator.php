@@ -131,10 +131,23 @@ class ConnectionConfigurator
             );
         }
 
+        $user = urldecode($parsedDsn['user']);
+        $pass = urldecode($parsedDsn['pass'] ?? '');
+
+        // libpq reads the connection string as a C string: a NUL (%00) would cut it there, dropping the parameters
+        // after it (connecting to the default server) or truncating the password. It cannot be escaped, only refused.
+        foreach (['User' => $user, 'Password' => $pass] as $field => $value) {
+            if (str_contains($value, "\0")) {
+                throw new ConnectionException(
+                    sprintf("%s in dsn '%s' contains a NUL byte.", $field, $this->redactDsn($dsn))
+                );
+            }
+        }
+
         $this->configuration
             ->setParameter('adapter', $scheme)
-            ->setParameter('user', urldecode($parsedDsn['user']))
-            ->setParameter('pass', urldecode($parsedDsn['pass'] ?? ''))
+            ->setParameter('user', $user)
+            ->setParameter('pass', $pass)
             ->setParameter('host', $parsedDsn['host'] ?? '')
             ->setParameter('port', (string) ($parsedDsn['port'] ?? ''))
             ->setParameter('database', $database)
