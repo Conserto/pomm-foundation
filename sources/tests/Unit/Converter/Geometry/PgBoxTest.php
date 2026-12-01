@@ -110,8 +110,6 @@ final class PgBoxTest extends BaseConverterTestCase
             "box('((Infinity,0.3333333333333333),(-Infinity,NaN))')",
             new PgBox()->toPg($box, 'box', $session)
         );
-        // A null type wrote box before, the type being ignored: it still does.
-        self::assertSame("box('((1,2),(3,4))')", new PgBox()->toPg(new Box('((1,2),(3,4))'), null, $session));
 
         // PostgreSQL puts the upper right corner first.
         $read = $this->sendToPostgres(new Box('((1,0.3333333333333333),(Infinity,-1))'), 'box', $session);
