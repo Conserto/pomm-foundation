@@ -24,7 +24,7 @@ use PommProject\Foundation\Session\Session;
  * @license   X11 {@link http://opensource.org/licenses/mit-license.php}
  * @see       ConverterInterface
  */
-class PgJson implements ConverterInterface
+class PgJson implements ArrayValueConverterInterface
 {
     /** Configure the JSON converter to decode JSON as StdObject instances or arrays (default). */
     public function __construct(protected bool $isArray = true)

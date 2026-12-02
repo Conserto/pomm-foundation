@@ -42,6 +42,7 @@
  * PgArray reads multidimensional arrays as nested arrays
  * PgArray reads and writes box arrays with ';' between elements, as PostgreSQL does
  * $*::type[][] parameters are recognised as multidimensional arrays
+ * PgArray writes a nested array given for int4[] as a multidimensional array, unless ArrayValueConverterInterface marks it. See UPGRADE-5.0.md
  * PgArray checks the shape of a multidimensional array as PostgreSQL does: a mismatch raises a ConverterException
 
 == VERSION 4.0.5

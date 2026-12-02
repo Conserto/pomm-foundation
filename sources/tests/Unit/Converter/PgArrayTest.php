@@ -241,6 +241,74 @@ final class PgArrayTest extends BaseConverterTestCase
     }
 
     /**
+     * PostgreSQL does not record how many dimensions an array column has: a multidimensional array read from an int4[]
+     * column is written back with the column's type, a nested PHP array being a sub-array.
+     *
+     * @throws FoundationException
+     */
+    public function testWritesBackMultidimensionalArrayWithColumnType(): void
+    {
+        $session = $this->buildSession();
+        $session->getConnection()->executeAnonymousQuery(
+            "create temp table multidimensional (i int4[], t text[], ts timestamp[]);"
+            . " insert into multidimensional values ('{{1,2},{3,NULL}}', '{{{a,\"b,c\"}},{{NULL,d}}}', '{{2024-01-02 03:04:05}}')"
+        );
+        $row = $session->getQueryManager()->query('select i, t, ts from multidimensional')->current();
+
+        self::assertSame([[1, 2], [3, null]], $row['i']);
+        self::assertSame([[['a', 'b,c']], [[null, 'd']]], $row['t']);
+
+        foreach (['i' => 'int4[]', 't' => 'text[]', 'ts' => 'timestamp[]'] as $column => $type) {
+            self::assertEquals($row[$column], $this->sendToPostgres($row[$column], $type, $session), $type);
+            $written = $session->getQueryManager()->query(
+                sprintf('select %s = %s as same from multidimensional', $column, new PgArray()->toPg($row[$column], $type, $session))
+            )->current();
+            self::assertTrue($written['same'], $type);
+        }
+    }
+
+    /**
+     * Past PostgreSQL's 6 dimensions, a ConverterException is raised before the query, a cyclic array included.
+     *
+     * @throws FoundationException
+     */
+    public function testRefusesMoreThanSixDimensions(): void
+    {
+        $session = $this->buildSession();
+        $cyclic = [[1]];
+        $cyclic[1] = &$cyclic;
+
+        foreach ([[[[[[[[1]]]]]]], $cyclic] as $value) {
+            foreach (['toPg', 'toPgStandardFormat'] as $method) {
+                try {
+                    new PgArray()->$method($value, 'int4[]', $session);
+                    self::fail("$method accepted more than 6 dimensions.");
+                } catch (ConverterException $e) {
+                    self::assertSame('An array can have 6 dimensions at most, as PostgreSQL allows.', $e->getMessage());
+                }
+            }
+        }
+
+        $six = [[[[[[1]]]]]];
+        self::assertSame($six, $this->sendToPostgres($six, 'int4[]', $session));
+    }
+
+    /**
+     * When a PHP array is a value of the element type (jsonb, hstore, composite), it stays one element: the type gives
+     * every dimension.
+     *
+     * @throws FoundationException
+     */
+    public function testKeepsArrayValuesAsElements(): void
+    {
+        $session = $this->buildSession();
+        $values = [['a' => 1], [1, 2]];
+
+        self::assertSame($values, $this->sendToPostgres($values, 'jsonb[]', $session));
+        self::assertSame([$values], $this->sendToPostgres([$values], 'jsonb[][]', $session));
+    }
+
+    /**
      * Elements of a box array are separated by ';', since a box holds commas.
      *
      * @throws FoundationException

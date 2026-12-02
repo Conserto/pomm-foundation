@@ -27,6 +27,9 @@ use PommProject\Foundation\Session\Session;
  */
 class PgArray extends ArrayTypeConverter
 {
+    /** PostgreSQL's maximum number of array dimensions (MAXDIM). */
+    private const int MAX_DIMENSIONS = 6;
+
     /** Extract subtype from a formatted string (ie int4[] or _text). */
     public static function getSubType(string $type): string
     {
@@ -151,9 +154,11 @@ class PgArray extends ArrayTypeConverter
     /**
      * The data checked against PostgreSQL's rules, its number of dimensions, its element type and element converter.
      *
-     * The number of dimensions comes from the data, up to the declared one: PostgreSQL does not check the declared
-     * number, so a flat array given for int4[][] is a one-dimensional array, as it has always been written. Below that
-     * number, a PHP array is a sub-array; at the last level, it is an element (a jsonb or hstore value).
+     * The number of dimensions comes from the data: PostgreSQL does not check the declared number, so a flat array
+     * given for int4[][] is a one-dimensional array, as it has always been written, and a nested array given for int4[]
+     * (the type of a column holding {{1,2},{3,4}}) is a two-dimensional one. When a PHP array is a value of the element
+     * type (an ArrayValueConverterInterface: jsonb, hstore, composite), the declared number is the most: below it, a
+     * PHP array is a sub-array; at the last level, it is an element.
      *
      * @param string $type the element type, as getSubType() gives it: int4 for int4[], int4[] for int4[][]
      * @return array{array<mixed>, int, string, ConverterInterface}
@@ -163,10 +168,23 @@ class PgArray extends ArrayTypeConverter
     {
         $data = $this->checkArray($data);
         $elementType = $this->elementType($type);
-        $dimensions = $this->dimensions($data, intdiv(strlen($type) - strlen($elementType), 2) + 1);
+        $converter = $this->getSubtypeConverter($elementType, $session);
+        // One more level than PostgreSQL allows is enough to tell a deeper array, and bounds the recursion.
+        $declared = $converter instanceof ArrayValueConverterInterface
+            ? intdiv(strlen($type) - strlen($elementType), 2) + 1
+            : self::MAX_DIMENSIONS + 1;
+        $dimensions = $this->dimensions($data, $declared);
+
+        if ($dimensions > self::MAX_DIMENSIONS) {
+            throw new ConverterException(sprintf(
+                'An array can have %d dimensions at most, as PostgreSQL allows.',
+                self::MAX_DIMENSIONS
+            ));
+        }
+
         $this->shape($data, $dimensions, $literal);
 
-        return [$data, $dimensions, $elementType, $this->getSubtypeConverter($elementType, $session)];
+        return [$data, $dimensions, $elementType, $converter];
     }
 
     /**
