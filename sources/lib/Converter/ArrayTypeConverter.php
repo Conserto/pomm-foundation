@@ -23,7 +23,7 @@ use PommProject\Foundation\Session\Session;
  * @license   X11 {@link http://opensource.org/licenses/mit-license.php}
  * @see       ConverterInterface
  */
-abstract class ArrayTypeConverter implements ConverterInterface
+abstract class ArrayTypeConverter implements ArrayValueConverterInterface
 {
     /** @var array<string, ConverterInterface> sub-type converters, cached by type name */
     protected array $converters = [];

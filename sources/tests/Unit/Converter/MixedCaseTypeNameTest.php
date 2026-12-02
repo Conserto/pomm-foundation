@@ -19,10 +19,10 @@ use PommProject\Foundation\Converter\ConverterPooler;
 use PommProject\Foundation\Converter\PgArray;
 use PommProject\Foundation\Converter\PgEnum;
 use PommProject\Foundation\Converter\PgString;
+use PommProject\Foundation\Converter\PgTypeName;
 use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Exception\SqlException;
-use PommProject\Foundation\Internal\PgTypeName;
 use PommProject\Foundation\Session\Session;
 use PommProject\Foundation\Tests\Fixture\Enum\BackedEnum;
 

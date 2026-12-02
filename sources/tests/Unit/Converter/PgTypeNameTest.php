@@ -11,12 +11,12 @@ declare(strict_types=1);
  * file that was distributed with this source code.
  */
 
-namespace PommProject\Foundation\Tests\Unit\Internal;
+namespace PommProject\Foundation\Tests\Unit\Converter;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
-use PommProject\Foundation\Internal\PgTypeName;
+use PommProject\Foundation\Converter\PgTypeName;
 
 #[CoversClass(PgTypeName::class)]
 final class PgTypeNameTest extends TestCase
@@ -37,6 +37,9 @@ final class PgTypeNameTest extends TestCase
     #[TestWith(['ÉTAT'])]
     #[TestWith(['order'])]
     #[TestWith(["Status\n"])]
+    #[TestWith(['int4[][]'])]
+    #[TestWith(['"Status"[]'])]
+    #[TestWith(['Status['])]
     public function testKeepsNames(string $type): void
     {
         self::assertSame($type, PgTypeName::quote($type));
@@ -49,6 +52,8 @@ final class PgTypeNameTest extends TestCase
     #[TestWith(['MySchema.Status', '"MySchema"."Status"'])]
     #[TestWith(['"MySchema".Status', '"MySchema"."Status"'])]
     #[TestWith(['Catégorie', '"Catégorie"'])]
+    #[TestWith(['Status[]', '"Status"[]'])]
+    #[TestWith(['public.Status[][]', 'public."Status"[][]'])]
     public function testQuotesMixedCaseNames(string $type, string $expected): void
     {
         self::assertSame($expected, PgTypeName::quote($type));
