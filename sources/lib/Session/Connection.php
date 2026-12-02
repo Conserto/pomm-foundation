@@ -60,10 +60,16 @@ class Connection
         $this->configurator->addConfiguration($configuration);
     }
 
-    /** Close the connection if any. */
+    /**
+     * Close the connection if any. A persistent connection, which pg_close() leaves open, is reset first, at best.
+     */
     public function close(): Connection
     {
-        if ($this->hasHandler()) {
+        if ($this->handler instanceof PgSqlConnection) {
+            if ($this->configurator->getPersist()) {
+                $this->releasePersistentConnection($this->handler);
+            }
+
             pg_close($this->handler);
             $this->handler = null;
             $this->isClosed = true;
@@ -175,10 +181,43 @@ class Connection
     }
 
     /**
-     * A persistent connection comes back as the earlier session of the process left it, closed or not: roll back a
-     * transaction left open (PHP does it only at the end of a web request), reset the session with DISCARD ALL
-     * (prepared statements, advisory locks, LISTEN, temporary tables, settings), and drop the notifications libpq
-     * already received for it.
+     * A persistent connection outlives the session that closes it: undo what the session leaves, so that its
+     * transaction and its locks (FOR UPDATE, advisory locks) do not wait for the next session to open the connection,
+     * which can take long in a worker. At best: a query still running is cancelled and the results not read are
+     * dropped, but a COPY in progress is left as it is (PHP cannot end it), and nothing is raised or reported. The
+     * reset when the connection is opened again covers what is left, as for a session that died without closing.
+     */
+    private function releasePersistentConnection(PgSqlConnection $handler): void
+    {
+        // Silent too: a connection the server closed (restart, idle timeout) still looks open until its first query
+        // fails, with a PHP warning that error loggers would record at every close.
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            if (pg_connection_busy($handler)) {
+                pg_cancel_query($handler);
+            }
+
+            // pg_query() would drop them too, with a notice a strict error handler turns into an exception.
+            while (($result = pg_get_result($handler)) !== false) {
+                if (in_array(pg_result_status($result), [\PGSQL_COPY_IN, \PGSQL_COPY_OUT], true)) {
+                    return;
+                }
+            }
+
+            $this->resetPersistentConnection($handler);
+        } catch (\Throwable) {
+            // Left to the reset when the connection is opened again.
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * A persistent connection comes back as the earlier session of the process left it: a session that closed it
+     * reset it already, but one that died did not. Roll back a transaction left open (PHP does it only at the end of a
+     * web request), reset the session with DISCARD ALL (prepared statements, advisory locks, LISTEN, temporary tables,
+     * settings), and drop the notifications libpq already received for it.
      *
      * @throws ConnectionException
      */

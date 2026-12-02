@@ -15,6 +15,7 @@ namespace PommProject\Foundation\Tests\Unit\Session;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\FoundationException;
@@ -307,6 +308,108 @@ final class ConnectionTest extends TestCase
         } finally {
             $connection->close();
         }
+    }
+
+    /**
+     * A persistent connection is reset when its session closes it: the transaction and the locks it held are released
+     * at once, not when the next session opens the connection. A query left without its result is dropped, and one
+     * still running is cancelled, without any PHP notice.
+     *
+     * @throws FoundationException
+     */
+    #[RunInSeparateProcess]
+    #[TestWith(['select 1'])]
+    #[TestWith(['select pg_sleep(30)'])]
+    public function testPersistentConnectionIsResetWhenClosed(string $leftQuery): void
+    {
+        if (!filter_var(ini_get('pgsql.allow_persistent'), \FILTER_VALIDATE_BOOLEAN)) {
+            self::markTestSkipped('pgsql.allow_persistent is off: pg_pconnect() opens ordinary connections.');
+        }
+
+        $connection = new Connection($this->getDsn(), persist: true);
+        $pid = $this->backendPid($connection);
+        $connection->executeAnonymousQuery('begin; select pg_advisory_lock(424242); select pg_advisory_xact_lock(424243)');
+        // The session sends a query and leaves without reading its result, as an exception between the two would.
+        $sameLink = pg_pconnect(new ConnectionConfigurator($this->getDsn())->getConnectionString());
+        self::assertInstanceOf(\PgSql\Connection::class, $sameLink);
+        self::assertSame($pid, (string) pg_get_pid($sameLink));
+        self::assertTrue(pg_send_query($sameLink, $leftQuery));
+
+        $notices = [];
+        set_error_handler(static function (int $errno, string $message) use (&$notices): bool {
+            $notices[] = $message;
+
+            return true;
+        });
+
+        try {
+            $start = microtime(true);
+            $connection->close();
+            $elapsed = microtime(true) - $start;
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertSame([], $notices);
+        self::assertLessThan(5, $elapsed, 'A query still running is cancelled, not waited for.');
+
+        $observer = new Connection($this->getDsn());
+
+        try {
+            $result = $observer->executeAnonymousQuery(sprintf(
+                "select (select state from pg_stat_activity where pid = %d) as state,"
+                . " (select count(*) from pg_locks where pid = %1\$d and locktype = 'advisory') as locks",
+                (int) $pid
+            ));
+            self::assertInstanceOf(ResultHandler::class, $result);
+            self::assertSame(['state' => 'idle', 'locks' => '0'], $result->fetchRow(0));
+        } finally {
+            $observer->close();
+        }
+    }
+
+    /**
+     * Closing a persistent connection the server closed (restart, idle timeout) raises and reports nothing: the reset
+     * on close is done at best.
+     *
+     * @throws FoundationException
+     */
+    #[RunInSeparateProcess]
+    public function testClosingPersistentConnectionClosedByTheServerIsSilent(): void
+    {
+        if (!filter_var(ini_get('pgsql.allow_persistent'), \FILTER_VALIDATE_BOOLEAN)) {
+            self::markTestSkipped('pgsql.allow_persistent is off: pg_pconnect() opens ordinary connections.');
+        }
+
+        $connection = new Connection($this->getDsn(), persist: true);
+        $pid = $this->backendPid($connection);
+        $observer = new Connection($this->getDsn());
+
+        try {
+            $observer->executeAnonymousQuery(sprintf('select pg_terminate_backend(%d)', (int) $pid));
+        } finally {
+            $observer->close();
+        }
+
+        $notices = [];
+        set_error_handler(static function (int $errno, string $message) use (&$notices): bool {
+            $notices[] = $message;
+
+            return true;
+        });
+
+        try {
+            $connection->close();
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertSame([], $notices);
+        self::assertSame(Connection::CONNECTION_STATUS_CLOSED, $connection->getConnectionStatus());
+        // Opening it again replaces the closed connection, which PHP would otherwise report at the end of the process.
+        $reopened = new Connection($this->getDsn(), persist: true);
+        self::assertNotSame($pid, $this->backendPid($reopened));
+        $reopened->close();
     }
 
     /**
