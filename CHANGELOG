@@ -1,6 +1,6 @@
 == VERSION 5.0.0
 
- * BC BREAK - PHPUnit 11.5 replaces atoum: use VanillaSessionTestCase / FoundationSessionTestCase. See UPGRADE-5.0.md
+ * BC BREAK - PHPUnit 13 replaces atoum: use VanillaSessionTestCase / FoundationSessionTestCase. See UPGRADE-5.0.md
  * BC BREAK - Integer, boolean and date converters follow PostgreSQL: values PHP silently altered ('abc', '2024-02-30') now fail. See UPGRADE-5.0.md
  * BC BREAK - PgEnum replaces PgBackedEnum (deprecated, removed in 6.0) and also handles pure enums. See UPGRADE-5.0.md
  * BC BREAK - PgEnum reads a label only as the case writes it ('2', not '02'); writing also accepts the raw value. See UPGRADE-5.0.md

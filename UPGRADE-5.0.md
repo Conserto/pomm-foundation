@@ -1,6 +1,6 @@
 # Upgrading to 5.0
 
-This release replaces atoum with PHPUnit 11.5 as the project's test framework: downstream packages that ship their own test suites on top of Foundation's `Tester\*` helpers need the changes described in sections 1 to 6.
+This release replaces atoum with PHPUnit 13 as the project's test framework: downstream packages that ship their own test suites on top of Foundation's `Tester\*` helpers need the changes described in sections 1 to 6.
 
 It also changes the library itself. Read the sections that match what your application does:
 
@@ -87,13 +87,13 @@ A single atoum chain can assert many exceptions in one test method. PHPUnit's `$
 
 | atoum                                                    | PHPUnit                                                   |
 | -------------------------------------------------------- | --------------------------------------------------------- |
-| `new Mock\Some\Interface()`                              | `$this->createMock(Interface::class)`                     |
+| `new Mock\Some\Interface()`                              | `self::createStub(Interface::class)`, or `$this->createMock(Interface::class)` when the test sets expectations (PHPUnit 13 gives a notice for a mock without any) |
 | `$mock->getMockController()->m = 'value'`                | `$mock->method('m')->willReturn('value')`                 |
 | `$this->calling($mock)->m = fn (): never => throw $e`    | `$mock->method('m')->willThrowException($e)`              |
 | `$this->mock($mock)->call('m')->once()`                  | `$mock->expects(self::once())->method('m')` (declared *before* the action) |
 | `$this->mock($mock)->call('m')->withArguments('x')->once()` | `$mock->expects(self::once())->method('m')->with('x')` |
 
-Atoum generated `Mock\…` subclasses automatically. If you were mocking a concrete class with constructor arguments, use `getMockBuilder(Foo::class)->setConstructorArgs([…])->onlyMethods([…])->getMock()`.
+Atoum generated `Mock\…` subclasses automatically. If you were mocking a concrete class with constructor arguments, use `getMockBuilder(Foo::class)->setConstructorArgs([…])->onlyMethods([…])->getMock()` when the test sets expectations; otherwise a real instance is often enough (Foundation's `ListenerPoolerTest` attaches an action to real `Listener` objects).
 
 ## 3. Narrative `assert` calls
 

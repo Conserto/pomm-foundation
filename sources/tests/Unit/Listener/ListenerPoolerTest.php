@@ -95,28 +95,13 @@ final class ListenerPoolerTest extends FoundationSessionTestCase
      */
     protected function initializeSession(Session $session): void
     {
-        // Partial mocks: setConstructorArgs lets the ClientHolder accept these as real
-        // Listener instances (Session::registerClient asks getClientIdentifier()), while
-        // onlyMethods(['notify']) isolates the one observable we care about. Each
-        // dispatched event name is pushed into $notifyCalls so the test body can assert
-        // what was dispatched to which listener without relying on expects() ordering.
+        // Real listeners whose action records each event name dispatched to them.
         foreach (['pika', 'chu'] as $identifier) {
-            $mock = $this->getMockBuilder(Listener::class)
-                ->setConstructorArgs([$identifier])
-                ->onlyMethods(['notify'])
-                ->getMock();
-
-            $capturedIdentifier = $identifier;
-            $mock->method('notify')
-                ->willReturnCallback(
-                    function (string $name) use ($capturedIdentifier, $mock): Listener {
-                        $this->notifyCalls[$capturedIdentifier][] = $name;
-
-                        return $mock;
-                    }
-                );
-
-            $session->registerClient($mock);
+            $session->registerClient(new Listener($identifier)->attachAction(
+                function (string $name) use ($identifier): void {
+                    $this->notifyCalls[$identifier][] = $name;
+                }
+            ));
         }
     }
 

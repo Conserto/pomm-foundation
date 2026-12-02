@@ -27,10 +27,10 @@
         "psr/log": "^2.0 || ^3.0"
     },
     "require-dev": {
-        "friendsofphp/php-cs-fixer": "^3.65",
-        "phpstan/phpstan": "^2.0",
-        "phpunit/phpunit": "^11.5",
-        "rector/rector": "^2.0"
+        "friendsofphp/php-cs-fixer": "^3.95",
+        "phpstan/phpstan": "^2.3",
+        "phpunit/phpunit": "^13.4",
+        "rector/rector": "^2.9"
     },
     "autoload": {
         "psr-4": {

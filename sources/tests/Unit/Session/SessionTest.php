@@ -14,6 +14,7 @@ namespace PommProject\Foundation\Tests\Unit\Session;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\MockObject\Stub;
 use PommProject\Foundation\Client\ClientInterface;
 use PommProject\Foundation\Client\ClientPoolerInterface;
 use PommProject\Foundation\Exception\ConnectionException;
@@ -49,7 +50,7 @@ final class SessionTest extends VanillaSessionTestCase
     public function testGetClient(): void
     {
         $session = $this->buildSession();
-        $client = $this->getClientInterfaceMock('one');
+        $client = $this->getClientInterfaceStub('one');
         $session->registerClient($client);
 
         self::assertNull($session->getClient('test', 'two'));
@@ -97,7 +98,7 @@ final class SessionTest extends VanillaSessionTestCase
     public function testGetPoolerForType(): void
     {
         $session = $this->buildSession();
-        $clientPoolerMock = $this->getClientPoolerInterfaceMock('test');
+        $clientPoolerMock = $this->getClientPoolerInterfaceStub('test');
 
         try {
             $session->getPoolerForType('test');
@@ -117,7 +118,7 @@ final class SessionTest extends VanillaSessionTestCase
      */
     public function testGetClientUsingPooler(): void
     {
-        $clientPoolerMock = $this->getClientPoolerInterfaceMock('test');
+        $clientPoolerMock = $this->getClientPoolerInterfaceStub('test');
         $session = $this->buildSession()->registerClientPooler($clientPoolerMock);
 
         self::assertInstanceOf(ClientInterface::class, $session->getClientUsingPooler('test', 'ok'));
@@ -167,7 +168,7 @@ final class SessionTest extends VanillaSessionTestCase
      */
     public function testShutdown(): void
     {
-        $clientPoolerMock = $this->getClientPoolerInterfaceMock('test');
+        $clientPoolerMock = $this->getClientPoolerInterfaceStub('test');
         $session = $this->buildSession()->registerClientPooler($clientPoolerMock);
         $session->shutdown();
 
@@ -199,6 +200,8 @@ final class SessionTest extends VanillaSessionTestCase
     }
 
     /**
+     * A client the test sets expectations on.
+     *
      * @return ClientInterface&MockObject
      */
     private function getClientInterfaceMock(string $identifier): ClientInterface
@@ -211,13 +214,43 @@ final class SessionTest extends VanillaSessionTestCase
     }
 
     /**
+     * A client the test only gives answers to.
+     *
+     * @return ClientInterface&Stub
+     */
+    private function getClientInterfaceStub(string $identifier): ClientInterface
+    {
+        $client = self::createStub(ClientInterface::class);
+        $client->method('getClientType')->willReturn('test');
+        $client->method('getClientIdentifier')->willReturn($identifier);
+
+        return $client;
+    }
+
+    /**
+     * A pooler the test sets expectations on.
+     *
      * @return ClientPoolerInterface&MockObject
      */
     private function getClientPoolerInterfaceMock(string $type): ClientPoolerInterface
     {
         $pooler = $this->createMock(ClientPoolerInterface::class);
         $pooler->method('getPoolerType')->willReturn($type);
-        $pooler->method('getClient')->willReturn($this->getClientInterfaceMock('ok'));
+        $pooler->method('getClient')->willReturn($this->getClientInterfaceStub('ok'));
+
+        return $pooler;
+    }
+
+    /**
+     * A pooler the test only gives answers to.
+     *
+     * @return ClientPoolerInterface&Stub
+     */
+    private function getClientPoolerInterfaceStub(string $type): ClientPoolerInterface
+    {
+        $pooler = self::createStub(ClientPoolerInterface::class);
+        $pooler->method('getPoolerType')->willReturn($type);
+        $pooler->method('getClient')->willReturn($this->getClientInterfaceStub('ok'));
 
         return $pooler;
     }
