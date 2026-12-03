@@ -10,6 +10,9 @@
  * BC BREAK - Untyped parameters ($*, $1) refuse arrays, DateTime and resources; bool and float raise a silenced deprecation. See UPGRADE-5.0.md
  * BC BREAK - PgArray / PgComposite read text as PostgreSQL writes it: a 'NULL' element is a string, an empty field is NULL. See UPGRADE-5.0.md
  * BC BREAK - PgArray / PgComposite raise a ConverterException on malformed or empty text, and on a wrong number of composite fields
+ * BC BREAK - connection:persist works as documented: false (the default) opens a new connection, true a persistent one. See UPGRADE-5.0.md
+ * A persistent connection is reset when a session closes or opens it: nothing an earlier session left (transaction, lock, statement) carries over
+ * Fix a connection whose settings could not be applied being used anyway: the next query opens it again
  * Test sessions open their own connection and are shut down after each test: they must not be shared between tests
  * Calls that ended in a PHP TypeError / Error raise a Pomm exception naming the faulty value or setting
  * Accessors that ended in a TypeError return a default: '' for SqlException error fields, null for getNotification()

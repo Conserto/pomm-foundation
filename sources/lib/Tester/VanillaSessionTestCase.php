@@ -79,16 +79,16 @@ abstract class VanillaSessionTestCase extends TestCase
     private function getSessionBuilder(): SessionBuilder
     {
         if (!$this->sessionBuilder instanceof SessionBuilder) {
-            // connection:persist => true forces pg_connect(..., FORCE_NEW) so every test
-            // gets its own backend; without this the shared pg_pconnect pool leaks prepared
-            // statements across tests since PHPUnit keeps the process alive.
+            // connection:persist => false, whatever the test configuration says: every session gets its own
+            // backend. A persistent connection would be shared by the tests, PHPUnit keeping the process alive,
+            // and would leak prepared statements from one test to the next.
             $database = $GLOBALS['pomm_db1'] ?? null;
             if (!is_array($database)) {
                 // Used to be a TypeError (array union with a non array).
                 throw new FoundationException("\$GLOBALS['pomm_db1'] must hold the test database configuration array.");
             }
             /** @var array<string, mixed> $database */
-            $configuration = ['connection:persist' => true] + $database;
+            $configuration = ['connection:persist' => false] + $database;
             $this->sessionBuilder = $this->createSessionBuilder($configuration);
         }
 

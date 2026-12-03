@@ -89,7 +89,7 @@ atoum's `$this->assert("scenario")` lines are labels for reporting. Drop them, o
 
 ## 4. Forced new connections
 
-The new `*TestCase` helpers inject `connection:persist => true` into the session builder so that each call to `buildSession()` goes through `pg_connect(..., PGSQL_CONNECT_FORCE_NEW)` instead of `pg_pconnect`. Atoum worked fine with the default (shared `pg_pconnect`) because it forked a process per test method. PHPUnit keeps the whole suite in a single process, so without `FORCE_NEW` the shared backend would hang on to prepared statements from previous tests and surface `prepared statement "…" already exists` on the second call. If you extend `VanillaSessionTestCase` you get this for free; if you build sessions by hand, do the same explicitly.
+The new `*TestCase` helpers set `connection:persist => false` in the session builder, whatever the test configuration says, so that each call to `buildSession()` opens its own connection. Atoum forked a process per test method; PHPUnit keeps the whole suite in a single process, so a persistent connection would be shared by the tests and keep the prepared statements of previous tests (`prepared statement "…" already exists`). If you build sessions by hand in tests, do not enable `connection:persist` (see section 13).
 
 ## 5. Composer script
 
@@ -214,3 +214,12 @@ Writing a multidimensional array changes too:
 - The exception: elements whose PHP value is an array (`jsonb`, `hstore`, `ltree`, a composite type). Their converters implement `ArrayValueConverterInterface`, so a PHP array is one element, and the type must give every dimension (`$*::jsonb[][]`). A custom converter taking PHP arrays as values must implement it too, or its arrays are written as sub-arrays.
 
 Code that worked around the former reading (turning `null` back into `'NULL'`, unescaping backslashes, reading `''` for a NULL text field) must drop the workaround.
+
+## 13. `connection:persist` works as documented
+
+`connection:persist` was applied the wrong way round since it was added: `true` opened a new connection (`pg_connect()` with `PGSQL_CONNECT_FORCE_NEW`) and `false`, the default, a persistent one (`pg_pconnect()`). It now does what its name and the documentation say:
+
+- **Default (`false`)**: a new connection for each session, closed with it. An application that did not set the option used persistent connections without knowing it; it now opens one connection per request, as Pomm did before the option existed.
+- **`true`**: a persistent connection, kept by the PHP process and reused. Pomm resets it when a session closes it and again when a session opens it, for a session that died without closing: it rolls back a transaction left open, runs `DISCARD ALL` (prepared statements, advisory locks, `LISTEN`, temporary tables, settings) and drops the notifications already received: two more round trips per session. The reset on close is done at best (a query still running is cancelled; a failure is ignored): what a session that died left stays on the connection until the next one opens it, and in a long-running worker a transaction or a lock can wait for the next job, so keep the default there. Run one session per DSN at a time in a process: sessions on the same DSN share the connection, hence one transaction, and opening one resets the others. Consider `pgsql.auto_reset_persistent`, so that a connection the server closed (restart, timeout) is reopened. See the [PHP caveats](https://www.php.net/manual/en/features.persistent-connections.php).
+
+Who set `connection:persist: true` to get new connections (as the 5.0 test helpers did) must remove it or set it to `false`. Who relied on the persistent connections of the default and wants to keep them must set it to `true`.
