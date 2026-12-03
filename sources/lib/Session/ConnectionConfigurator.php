@@ -28,7 +28,7 @@ class ConnectionConfigurator
     protected ParameterHolder $configuration;
 
     /** @throws ConnectionException|FoundationException */
-    public function __construct(string $dsn, bool $persist = false)
+    public function __construct(#[\SensitiveParameter] string $dsn, bool $persist = false)
     {
         $this->configuration = new ParameterHolder(
             [
@@ -42,10 +42,12 @@ class ConnectionConfigurator
 
     /**
      * Return whether or not to persist the connection to the DB.
+     *
+     * @throws FoundationException if the stored setting is not a boolean-like scalar
      */
     public function getPersist(): bool
     {
-        return $this->configuration['persist'];
+        return $this->configuration->getBool('persist');
     }
 
     /**
@@ -58,7 +60,7 @@ class ConnectionConfigurator
         $this ->configuration->setParameter(
             'configuration',
             array_merge(
-                $this->configuration->getParameter('configuration'),
+                $this->configuration->getArray('configuration'),
                 $configuration
             )
         );
@@ -70,6 +72,8 @@ class ConnectionConfigurator
     public function set(string $name, mixed $value): ConnectionConfigurator
     {
         $configuration = $this->configuration->getParameter('configuration');
+        // Offset assignment used to turn null (and false) into an array: keep accepting them.
+        $configuration = $configuration === null || $configuration === false ? [] : $this->configuration->getArray('configuration');
         $configuration[$name] = $value;
         $this->configuration
             ->setParameter('configuration', $configuration);
@@ -84,14 +88,15 @@ class ConnectionConfigurator
      */
     private function parseDsn(): ConnectionConfigurator
     {
-        $dsn = $this->configuration->mustHave('dsn')->getParameter('dsn');
+        $this->configuration->mustHave('dsn');
+        $dsn = $this->configuration->getString('dsn');
         $parsedDsn = parse_url($dsn);
 
         if (!preg_match(
             '#^[a-z]+://((?:[a-zA-Z0-9\-._~]|%[0-9A-Fa-f]{2})+)(?::((?:[a-zA-Z0-9\-._~]|%[0-9A-Fa-f]{2})+))?@([a-zA-Z0-9\-_.]+)(?::([0-9]{1,5}))?/([a-zA-Z0-9_\-]+)(\?((?:[a-zA-Z0-9\-._~]|%[0-9A-Fa-f]{2})+=(?:[a-zA-Z0-9\-._~]|%[0-9A-Fa-f]{2})+)(&(?:[a-zA-Z0-9\-._~]|%[0-9A-Fa-f]{2})+=(?:[a-zA-Z0-9\-._~]|%[0-9A-Fa-f]{2})+)*)?$#',
-            (string) $dsn
+            $dsn
         ) || !$parsedDsn) {
-            throw new ConnectionException(sprintf('Could not parse DSN "%s".', $dsn));
+            throw new ConnectionException(sprintf('Could not parse DSN "%s".', $this->redactDsn($dsn)));
         }
 
         $scheme = $parsedDsn['scheme'] ?? '';
@@ -101,7 +106,7 @@ class ConnectionConfigurator
                 sprintf(
                     "bad protocol information '%s' in dsn '%s'. Pomm does only support 'pgsql' for now.",
                     $scheme,
-                    $dsn
+                    $this->redactDsn($dsn)
                 )
             );
         }
@@ -110,7 +115,7 @@ class ConnectionConfigurator
             throw new ConnectionException(
                 sprintf(
                     "No user information in dsn '%s'.",
-                    $dsn
+                    $this->redactDsn($dsn)
                 )
             );
         }
@@ -121,22 +126,57 @@ class ConnectionConfigurator
             throw new ConnectionException(
                 sprintf(
                     "No database name in dsn '%s'.",
-                    $dsn
+                    $this->redactDsn($dsn)
                 )
             );
         }
 
+        $user = urldecode($parsedDsn['user']);
+        $pass = urldecode($parsedDsn['pass'] ?? '');
+
+        // libpq reads the connection string as a C string: a NUL (%00) would cut it there, dropping the parameters
+        // after it (connecting to the default server) or truncating the password. It cannot be escaped, only refused.
+        foreach (['User' => $user, 'Password' => $pass] as $field => $value) {
+            if (str_contains($value, "\0")) {
+                throw new ConnectionException(
+                    sprintf("%s in dsn '%s' contains a NUL byte.", $field, $this->redactDsn($dsn))
+                );
+            }
+        }
+
         $this->configuration
             ->setParameter('adapter', $scheme)
-            ->setParameter('user', urldecode($parsedDsn['user']))
-            ->setParameter('pass', urldecode($parsedDsn['pass'] ?? ''))
-            ->setParameter('host', $parsedDsn['host'])
-            ->setParameter('port', $parsedDsn['port'] ?? '')
+            ->setParameter('user', $user)
+            ->setParameter('pass', $pass)
+            ->setParameter('host', $parsedDsn['host'] ?? '')
+            ->setParameter('port', (string) ($parsedDsn['port'] ?? ''))
             ->setParameter('database', $database)
             ->mustHave('user')
             ->mustHave('database');
 
         return $this;
+    }
+
+    /**
+     * Mask the password of a DSN so it can safely appear in an exception message.
+     *
+     * Works on malformed DSNs too (parse_url() is not reliable there): after the scheme, everything between
+     * the first ':' of the user part and the last '@' is masked, or up to the end of the string when there is no '@'.
+     */
+    private function redactDsn(string $dsn): string
+    {
+        $scheme = preg_match('#^[^:/@\s]+://#', $dsn, $matches) === 1 ? $matches[0] : '';
+        $rest = substr($dsn, strlen($scheme));
+
+        if (preg_match('#^([^:/@]*):.*@(.*)$#s', $rest, $matches) === 1) {
+            return sprintf('%s%s:****@%s', $scheme, $matches[1], $matches[2]);
+        }
+
+        if (preg_match('#^([^:/@]*):#', $rest, $matches) === 1) {
+            return sprintf('%s%s:****', $scheme, $matches[1]);
+        }
+
+        return $dsn;
     }
 
     /**
@@ -150,24 +190,39 @@ class ConnectionConfigurator
         $connectParameters = [
             sprintf(
                 "user=%s dbname=%s",
-                $this->configuration['user'],
-                $this->configuration['database']
+                $this->connectionValue($this->configuration->getString('user')),
+                $this->connectionValue($this->configuration->getString('database'))
             ),
         ];
 
-        if ($this->configuration['host'] !== '') {
-            $connectParameters[] = sprintf('host=%s', $this->configuration['host']);
+        $host = $this->configuration->getString('host');
+        if ($host !== '') {
+            $connectParameters[] = sprintf('host=%s', $this->connectionValue($host));
         }
 
-        if ($this->configuration['port'] !== '') {
-            $connectParameters[] = sprintf('port=%s', $this->configuration['port']);
+        $port = $this->configuration->getString('port');
+        if ($port !== '') {
+            $connectParameters[] = sprintf('port=%s', $this->connectionValue($port));
         }
 
-        if ($this->configuration['pass'] !== '') {
-            $connectParameters[] = sprintf('password=%s', addslashes($this->configuration['pass']));
+        $pass = $this->configuration->getString('pass');
+        if ($pass !== '') {
+            $connectParameters[] = sprintf('password=%s', $this->connectionValue($pass));
         }
 
-        return join(' ', $connectParameters);
+        return implode(' ', $connectParameters);
+    }
+
+    /**
+     * A value of the connection string, quoted as libpq reads it. A value holding a space, a quote or a backslash
+     * used to be written bare: a password with a space broke the connection, and one such as 'x sslmode=disable'
+     * added a connection parameter. Other values are written unchanged.
+     */
+    private function connectionValue(string $value): string
+    {
+        return preg_match('/^[^\s\'\\\\]+\z/', $value) === 1
+            ? $value
+            : sprintf("'%s'", addcslashes($value, "'\\"));
     }
 
     /**
@@ -199,6 +254,7 @@ class ConnectionConfigurator
             );
         }
 
+        /** @var array<string, mixed> $configuration keys are setting names (built by addConfiguration() / set()) */
         return $configuration;
     }
 }

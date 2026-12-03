@@ -1,6 +1,5 @@
 parameters:
-    bootstrapFiles:
-        - vendor/atoum/atoum/classes/autoloader.php
-    level : 6
+    level : 10
     paths:
         - sources/lib
+        - sources/tests

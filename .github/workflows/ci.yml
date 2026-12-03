@@ -6,9 +6,9 @@ name: CI
 on:
   # Triggers the workflow on push or pull request events but only for the master branch
   push:
-    branches: [ main, '3.0', '4.0' ]
+    branches: [ main, '3.0', '4.0', '5.0' ]
   pull_request:
-    branches: [ main, '3.0', '4.0' ]
+    branches: [ main, '3.0', '4.0', '5.0' ]
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -22,7 +22,7 @@ jobs:
 
     strategy:
       matrix:
-        php-version: ['8.4', '8.5']
+        php-version: ['8.4', '8.5', '8.6']
 
     services:
       # Label used to access the service container
@@ -42,19 +42,20 @@ jobs:
           - 5432:5432
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php-version }}
+          extensions: mbstring, dom, xml, pgsql
 
       - name: Get Composer cache directory
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Composer packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: ${{ runner.os }}-php-${{ matrix.php-version }}-composer-${{ hashFiles('**/composer.json') }}
@@ -69,13 +70,8 @@ jobs:
           composer install --no-interaction --prefer-dist
           cp sources/tests/config.github.php sources/tests/config.php
       - name: PHPStan Static Analysis
-        uses: php-actions/phpstan@v2
-        with:
-          configuration: phpstan.neon
-          memory_limit: 256M
-          path: ''
-          php_version: 8.4
+        run: php vendor/bin/phpstan analyse -c phpstan.neon --memory-limit=256M --no-progress
       - name: Run tests
         run: |
-          php vendor/atoum/atoum/bin/atoum --version
-          php vendor/atoum/atoum/bin/atoum --no-code-coverage -d sources/tests/Unit/
+          php vendor/bin/phpunit --version
+          php vendor/bin/phpunit

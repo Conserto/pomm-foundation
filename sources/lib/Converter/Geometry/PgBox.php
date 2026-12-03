@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 /*
  * This file is part of PommProject's Foundation package.
  *
@@ -14,8 +16,6 @@ namespace PommProject\Foundation\Converter\Geometry;
 use PommProject\Foundation\Converter\ConverterInterface;
 use PommProject\Foundation\Converter\Type\Box;
 use PommProject\Foundation\Converter\TypeConverter;
-use PommProject\Foundation\Exception\ConverterException;
-use PommProject\Foundation\Session\Session;
 
 /**
  * Converter for PostgreSQL box type.
@@ -31,20 +31,5 @@ class PgBox extends TypeConverter
     public function getTypeClassName(): string
     {
         return Box::class;
-    }
-
-    /**
-     * @throws ConverterException
-     * @see ConverterInterface
-     */
-    public function toPg(mixed $data, $type, Session $session): string
-    {
-        if ($data === null) {
-            return sprintf("NULL::%s", $type);
-        }
-
-        $data = $this->checkData($data);
-
-        return sprintf("box%s", (string) $data);
     }
 }

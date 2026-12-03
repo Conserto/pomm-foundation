@@ -31,15 +31,15 @@ composer cs
 composer cs:fix
 
 # Run a single test file
-php vendor/atoum/atoum/bin/atoum --no-code-coverage -f sources/tests/Unit/Pomm.php
+php vendor/bin/phpunit sources/tests/Unit/PommTest.php
 
 # Run a single test method
-php vendor/atoum/atoum/bin/atoum --no-code-coverage -f sources/tests/Unit/Pomm.php -m testConstructor
+php vendor/bin/phpunit --filter testConstructor sources/tests/Unit/PommTest.php
 ```
 
 ### Test database
 
-Atoum tests hit a real PostgreSQL instance — there is no mocking layer. Bootstrap (`.bootstrap.atoum.php`) loads `sources/tests/config.php` if present, otherwise falls back to `sources/tests/config.github.php`. The DSN is read from `$GLOBALS['pomm_db1']['dsn']`.
+PHPUnit tests hit a real PostgreSQL instance — there is no mocking layer. Bootstrap (`.bootstrap.phpunit.php`) loads `sources/tests/config.php` if present, otherwise falls back to `sources/tests/config.github.php`. The DSN is read from `$GLOBALS['pomm_db1']['dsn']`.
 
 The `pomm_test` database must exist and have the `hstore` and `ltree` extensions enabled (see `.github/workflows/ci.yml` for the exact setup commands). `config.php` is gitignored for per-dev DSN overrides.
 
@@ -81,15 +81,21 @@ Do not try to factor this into a shared helper by forcing a single caching polic
 
 ### Testing helpers
 
-Tests extending `Tester\VanillaSessionAtoum` or `Tester\FoundationSessionAtoum` get a `buildSession()` method; subclasses must implement `initializeSession(Session $session)` (where fixture clients are typically registered). Fixtures live in `sources/tests/Fixture/`.
+Tests extending `Tester\VanillaSessionTestCase` or `Tester\FoundationSessionTestCase` get a `buildSession()` method; subclasses must implement `initializeSession(Session $session)` (where fixture clients are typically registered). Both helpers are part of the library's public API — downstream packages (model-manager, etc.) subclass them for their own test suites.
+
+The helpers force `connection:persist => false` so each call to `buildSession()` opens a fresh `pg_connect(..., FORCE_NEW)` backend, whatever the test configuration says. With `true` (`pg_pconnect`), PHPUnit's single-process execution would share one backend across tests and leak prepared statements.
+
+Fixtures live in `sources/tests/Fixture/`.
 
 ## Conventions
 
+- Every parameter, of functions, methods and closures, has a native type (`mixed` when nothing narrower fits); a `@param` docblock only refines it. PHPStan reads the docblock and does not report a missing native type.
 - PHP strict types are expected everywhere. The minimum PHP version and extension constraints live in [`composer.json`](./composer.json).
 - Modern PHP syntax is enforced by Rector — see [`rector.php`](./rector.php) for the active sets and skipped rules.
-- Static analysis level and scope are defined in [`phpstan.neon`](./phpstan.neon) (tests are currently excluded).
+- Static analysis level and scope are defined in [`phpstan.neon`](./phpstan.neon) (library and tests, both at the configured level).
 - Style is enforced by PHP-CS-Fixer — rules live in [`.php-cs-fixer.dist.php`](./.php-cs-fixer.dist.php); run `composer cs` (dry-run) before opening a PR.
 - This is a **library** with downstream subclass users: do not change public or protected signatures, even for cleanup (see the Pager / Session / Client API shapes — they are part of the contract).
 - File headers (`@author` / `@copyright` docblocks and top-of-file comments) start out crediting Grégoire HUBERT. When a file has been substantially rewritten on the fork, it is fine to update the authorship to Conserto — either by replacing the block for wholly new files, or by adding a Conserto line alongside the original for heavily edited ones. Never remove the pre-existing Grégoire HUBERT notice from a file whose origin content survives (MIT requires preserving the original copyright for substantial portions of the work); the repository-wide notice in [`LICENSE`](./LICENSE) already lists both parties.
 - CI matrix (PHP versions, services, steps) is defined in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) — keep every matrix entry green.
-- Always update [`CHANGELOG`](./CHANGELOG) as part of the same change that modifies behaviour, tooling, docs or infra. Add a concise bullet under the in-progress version block — do not batch multiple unrelated changes into a single entry, and do not leave the CHANGELOG to be filled at release time.
+- Before every commit, review the staged diff (`git diff --cached`) for security flaws introduced by the new code, in addition to tests, PHPStan, Rector and PHP-CS-Fixer: SQL built with unescaped values (`toPg()` literals, `sprintf()` into SQL, identifiers — use `escapeLiteral()` / `escapeIdentifier()` or query parameters), delimiters a value could close (`$tag$`, quotes, backslashes), connection string values, secrets in messages or stack traces (`#[\SensitiveParameter]`), unsafe defaults. Fix any flaw before committing, and add a test proving the hostile value is rejected or stored as data.
+- Update [`CHANGELOG`](./CHANGELOG) in the same change, under the in-progress version: one short line (about 150 characters at most) per change a library user can notice: behaviour, API, BC break, fixed bug. Say what changes for them, not how: details belong in UPGRADE-5.0.md, the PR and the commit. Internal changes (tests, docblocks, refactoring, CI, tooling) need no entry.

@@ -1,0 +1,329 @@
+<?php
+
+/*
+ * This file is part of the Pomm's Foundation package.
+ *
+ * (c) 2014 - 2015 Grégoire HUBERT <hubert.greg@gmail.com>
+ * (c) Conserto
+ *
+ * For the full copyright and license information, please view the LICENSE
+ * file that was distributed with this source code.
+ */
+
+namespace PommProject\Foundation\Tests\Unit\Inspector;
+
+use PHPUnit\Framework\Attributes\CoversClass;
+use PommProject\Foundation\Exception\ConnectionException;
+use PommProject\Foundation\Exception\FoundationException;
+use PommProject\Foundation\Exception\SqlException;
+use PommProject\Foundation\Inspector\Inspector;
+use PommProject\Foundation\ResultIterator;
+use PommProject\Foundation\Session\Session;
+use PommProject\Foundation\Tester\FoundationSessionTestCase;
+use PommProject\Foundation\Tests\Fixture\InspectorFixture;
+
+#[CoversClass(Inspector::class)]
+final class InspectorTest extends FoundationSessionTestCase
+{
+    private ?Session $session = null;
+
+    /**
+     * @throws ConnectionException|FoundationException|SqlException from the fixture schema setup
+     */
+    protected function setUp(): void
+    {
+        $this->getFixture()->createSchema();
+    }
+
+    /**
+     * @throws ConnectionException|FoundationException|SqlException from the fixture schema teardown
+     */
+    protected function tearDown(): void
+    {
+        $this->getFixture()->dropSchema();
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getSchemas()
+     */
+    public function testGetSchemas(): void
+    {
+        self::assertInstanceOf(ResultIterator::class, $this->getInspector()->getSchemas());
+        self::assertContains('inspector_test', $this->getInspector()->getSchemas()->slice('name'));
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getTableOid()
+     */
+    public function testGetTableOid(): void
+    {
+        $inspector = $this->getInspector();
+
+        self::assertIsInt($inspector->getTableOid('inspector_test', 'no_pk'));
+        self::assertNull($inspector->getTableOid('no schema', 'no table'));
+        self::assertNull($inspector->getTableOid('inspector_test', 'no table'));
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getTableFieldInformation()
+     */
+    public function testGetTableFieldInformation(): void
+    {
+        $complexInfo = $this->getInspector()
+            ->getTableFieldInformation($this->getTableOid('with_complex_pk'));
+
+        self::assertInstanceOf(ResultIterator::class, $complexInfo);
+        self::assertSame(
+            ['with_complex_pk_id', 'another_id', 'created_at'],
+            $complexInfo->slice('name')
+        );
+        self::assertSame(['int4', 'int4', 'timestamp'], $complexInfo->slice('type'));
+        self::assertSame(['Test comment', null, null], $complexInfo->slice('comment'));
+        self::assertSame(
+            ['with_complex_pk_id', 'int4', null, true, 'Test comment', 1, true],
+            array_values($complexInfo->get(0))
+        );
+
+        $simpleInfo = $this->getInspector()
+            ->getTableFieldInformation($this->getTableOid('with_simple_pk'));
+        self::assertSame(
+            ['int4', 'inspector_test._someone', '_timestamptz'],
+            $simpleInfo->slice('type')
+        );
+    }
+
+    /**
+     * Every field of a table without primary key has is_primary false, not null; the row holds the documented keys.
+     *
+     * @throws FoundationException from getInspector() / getTableFieldInformation()
+     */
+    public function testGetTableFieldInformationWithoutPrimaryKey(): void
+    {
+        $info = $this->getInspector()->getTableFieldInformation($this->getTableOid('no_pk'));
+
+        self::assertNotSame([], $info->slice('name'));
+        self::assertSame(array_fill(0, $info->count(), false), $info->slice('is_primary'));
+        self::assertSame(
+            ['name', 'type', 'default', 'is_notnull', 'comment', 'position', 'is_primary'],
+            array_keys($info->get(0))
+        );
+    }
+
+    /**
+     * A relation that does not exist gives an empty iterator, not null.
+     *
+     * @throws FoundationException from getInspector() / getTableFieldInformation()
+     */
+    public function testGetTableFieldInformationOfUnknownRelation(): void
+    {
+        self::assertTrue($this->getInspector()->getTableFieldInformation(0)->isEmpty());
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getPrimaryKey() / getTableOid()
+     */
+    public function testGetPrimaryKey(): void
+    {
+        $inspector = $this->getInspector();
+
+        self::assertSame([], $inspector->getPrimaryKey($this->getTableOid('no_pk')));
+        self::assertSame(
+            ['with_simple_pk_id'],
+            $inspector->getPrimaryKey($this->getTableOid('with_simple_pk'))
+        );
+        self::assertSame(
+            ['another_id', 'with_complex_pk_id'],
+            $inspector->getPrimaryKey($this->getTableOid('with_complex_pk'))
+        );
+    }
+
+    /**
+     * Columns a primary key INCLUDEs are not part of it: getPrimaryKey() leaves them out and is_primary is false.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testPrimaryKeyLeavesOutIncludedColumns(): void
+    {
+        $this->getSession()->getConnection()->executeAnonymousQuery(
+            'create table inspector_test.with_include_pk (a int4, b int4, c int4, primary key (c, a) include (b))'
+        );
+        $oid = $this->getTableOid('with_include_pk');
+        $inspector = $this->getInspector();
+
+        self::assertSame(['c', 'a'], $inspector->getPrimaryKey($oid));
+        self::assertSame([true, false, true], $inspector->getTableFieldInformation($oid)->slice('is_primary'));
+    }
+
+    /**
+     * @throws ConnectionException|FoundationException|SqlException from fixture renamePks()
+     *         and the getPrimaryKey / getTableOid inspector calls
+     */
+    public function testChangePrimaryKey(): void
+    {
+        // Mutate the fixture schema in place: renamed PK columns must round-trip to the
+        // same tear-down schema, otherwise the shared teardown (dropSchema) can fail if
+        // an assertion throws mid-test and leaves the DB in an inconsistent state.
+        $this->getFixture()->renamePks('with_simple_pk', 'with_simple_pk_id', 'with_simple_pk_id_renamed');
+        $this->getFixture()->renamePks('with_complex_pk', 'another_id', 'another_id_renamed');
+
+        try {
+            $inspector = $this->getInspector();
+
+            self::assertSame([], $inspector->getPrimaryKey($this->getTableOid('no_pk')));
+            self::assertSame(
+                ['with_simple_pk_id_renamed'],
+                $inspector->getPrimaryKey($this->getTableOid('with_simple_pk'))
+            );
+            self::assertSame(
+                ['another_id_renamed', 'with_complex_pk_id'],
+                $inspector->getPrimaryKey($this->getTableOid('with_complex_pk'))
+            );
+        } finally {
+            $this->getFixture()->renamePks('with_simple_pk', 'with_simple_pk_id_renamed', 'with_simple_pk_id');
+            $this->getFixture()->renamePks('with_complex_pk', 'another_id_renamed', 'another_id');
+        }
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getSchemaOid()
+     */
+    public function testGetSchemaOid(): void
+    {
+        $inspector = $this->getInspector();
+
+        self::assertIsInt($inspector->getSchemaOid('inspector_test'));
+        self::assertNull($inspector->getSchemaOid('whatever'));
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getSchemaRelations() / getSchemaOid()
+     */
+    public function testGetSchemaRelations(): void
+    {
+        $inspector = $this->getInspector();
+        $tablesInfo = $inspector->getSchemaRelations($inspector->getSchemaOid('inspector_test'));
+
+        self::assertInstanceOf(ResultIterator::class, $tablesInfo);
+        self::assertSame(
+            ['no_pk', 'with_complex_pk', 'with_simple_pk'],
+            $tablesInfo->slice('name')
+        );
+        self::assertTrue($inspector->getSchemaRelations(null)->isEmpty());
+
+        $current = $tablesInfo->current();
+        self::assertNotNull($current);
+        foreach (['name', 'type', 'oid', 'comment'] as $key) {
+            self::assertArrayHasKey($key, $current);
+        }
+
+        self::assertSame('This table has no primary key', $tablesInfo->get(0)['comment']);
+        self::assertNull($tablesInfo->get(1)['comment']);
+    }
+
+    /**
+     * A table's comment, not the comment on one of its columns: with_complex_pk has only a column comment.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testGetTableComment(): void
+    {
+        $inspector = $this->getInspector();
+        $this->getSession()->getConnection()
+            ->executeAnonymousQuery("comment on column inspector_test.no_pk.a_boolean is 'Column comment'");
+
+        self::assertNull($inspector->getTableComment($this->getTableOid('with_simple_pk')));
+        self::assertNull($inspector->getTableComment($this->getTableOid('with_complex_pk')));
+        self::assertSame(
+            'This table has no primary key',
+            $inspector->getTableComment($this->getTableOid('no_pk'))
+        );
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getTypeInformation() / getTypeEnumValues()
+     */
+    public function testGetTypeEnumValues(): void
+    {
+        $inspector = $this->getInspector();
+        $type = $inspector->getTypeInformation('sponsor_rating', 'inspector_test');
+        self::assertNotNull($type);
+
+        self::assertSame(
+            ['platinum', 'gold', 'silver', 'bronze', 'aluminium'],
+            $inspector->getTypeEnumValues($type['oid'])
+        );
+        self::assertNull($inspector->getTypeEnumValues(1));
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getVersion()
+     */
+    public function testGetVersion(): void
+    {
+        self::assertSame(1, version_compare($this->getInspector()->getVersion(), '9.1.0'));
+    }
+
+    /**
+     * @throws FoundationException from registerClient()
+     */
+    protected function initializeSession(Session $session): void
+    {
+        $session->registerClient(new InspectorFixture());
+    }
+
+    /**
+     * @throws FoundationException from buildSession()
+     */
+    private function getSession(): Session
+    {
+        $this->session ??= $this->buildSession();
+
+        return $this->session;
+    }
+
+    /**
+     * @throws FoundationException from getSession() / getInspector()
+     */
+    private function getInspector(): Inspector
+    {
+        return $this->getSession()->getInspector();
+    }
+
+    /**
+     * @throws FoundationException from getSession() / getClient() — also when the fixture client
+     *         is absent so we surface a clear message rather than a NullPointerException downstream
+     */
+    private function getFixture(): InspectorFixture
+    {
+        $fixture = $this->getSession()->getClient('fixture', 'inspector');
+
+        if (!$fixture instanceof InspectorFixture) {
+            throw new FoundationException("Unable to get client 'fixture'::'inspector' from the session's client pool.");
+        }
+
+        return $fixture;
+    }
+
+    /**
+     * @throws FoundationException from getInspector() / getTableOid()
+     */
+    private function getTableOid(string $tableName): int
+    {
+        $oid = $this->getInspector()->getTableOid('inspector_test', $tableName);
+        self::assertNotNull($oid, sprintf("Table 'inspector_test.%s' not found.", $tableName));
+
+        return $oid;
+    }
+
+    /**
+     * @throws FoundationException from buildSession() / getPoolerForType()
+     */
+    public function testInspectorPoolerRejectsNonClientClass(): void
+    {
+        $pooler = $this->buildSession()->getPoolerForType('inspector');
+
+        $this->expectException(FoundationException::class);
+        $this->expectExceptionMessage("Inspector 'stdClass' must extend");
+        $pooler->getClient(\stdClass::class);
+    }
+}

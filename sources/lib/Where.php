@@ -11,6 +11,9 @@
 
 namespace PommProject\Foundation;
 
+use PommProject\Foundation\Exception\FoundationException;
+use PommProject\Foundation\Internal\StringCoercion;
+
 /**
  * This class represents a WHERE clause of a SQL statement. It deals with AND &
  * OR operator you can add using handy methods. This allows you to build
@@ -30,7 +33,6 @@ class Where implements \Stringable
     public ?string $operator = null;
 
     /**
-     * @param string|null $element
      * @param array<int, mixed> $values
      */
     public function __construct(public ?string $element = null, array $values = [])
@@ -43,9 +45,7 @@ class Where implements \Stringable
     /**
      * Create an escaped IN clause.
      *
-     * @param string $element
      * @param array<int, mixed> $values
-     * @return Where
      */
     public static function createWhereIn(string $element, array $values): Where
     {
@@ -55,10 +55,7 @@ class Where implements \Stringable
     /**
      * Create a Where instance with multiple escaped parameters. This is mainly useful for IN or NOT IN clauses.
      *
-     * @param string $element
-     * @param string $operation
      * @param array<int, mixed> $values
-     * @return Where
      */
     public static function createGroupCondition(string $element, string $operation, array $values): Where
     {
@@ -67,7 +64,7 @@ class Where implements \Stringable
                 "%s %s (%s)",
                 $element,
                 $operation,
-                join(", ", static::escapeSet($values))
+                implode(", ", static::escapeSet($values))
             ),
             static::extractValues($values)
         );
@@ -76,7 +73,7 @@ class Where implements \Stringable
     /**
      * Create an array of escaped strings from a value set.
      *
-     * @param array<int, mixed> $values
+     * @param array<array-key, mixed> $values
      * @return array<int, string>
      */
     protected static function escapeSet(array $values): array
@@ -86,7 +83,7 @@ class Where implements \Stringable
         foreach ($values as $value) {
             if (is_array($value)) {
                 $escapedValues[] =
-                    sprintf("(%s)", join(', ', static::escapeSet($value)));
+                    sprintf("(%s)", implode(', ', static::escapeSet($value)));
             } else {
                 $escapedValues[] = '$*';
             }
@@ -114,9 +111,7 @@ class Where implements \Stringable
     /**
      * Create an escaped NOT IN clause.
      *
-     * @param string $element
      * @param array<int, mixed> $values
-     * @return Where
      */
     public static function createWhereNotIn(string $element, array $values): Where
     {
@@ -127,7 +122,6 @@ class Where implements \Stringable
      * Or use a ready to use AND where clause.
      *
      * @param array<int, mixed> $values
-     * @return Where
      */
     public function andWhere(mixed $element, array $values = []): Where
     {
@@ -138,13 +132,17 @@ class Where implements \Stringable
      * You can add a new WHERE clause with your own operator.
      *
      * @param array<int, mixed> $values
-     * @param string $operator
-     * @return Where
      */
     public function addWhere(mixed $element, array $values, string $operator): Where
     {
         if (!$element instanceof Where) {
-            $element = new self($element, $values);
+            // Converted as PHP's coercive mode converted it for the ?string constructor parameter; it raised a TypeError otherwise.
+            $clause = StringCoercion::toNullableStringOr(
+                $element,
+                fn (): FoundationException => new FoundationException(sprintf("A Where clause must be a string, '%s' given.", get_debug_type($element)))
+            );
+
+            $element = new self($clause, $values);
         }
 
         if ($element->isEmpty()) {
@@ -165,6 +163,11 @@ class Where implements \Stringable
             if ($this->operator == $operator) {
                 $this->stack[] = $element;
             } else {
+                if ($this->operator === null) {
+                    // Only reachable through setStack() without setOperator(); it used to end in a TypeError.
+                    throw new FoundationException('Cannot combine a Where clause stack that has no operator.');
+                }
+
                 $this->stack = [
                     self::create()
                         ->setStack($this->stack)
@@ -182,7 +185,7 @@ class Where implements \Stringable
     /** is it a fresh brand new object ? */
     public function isEmpty(): bool
     {
-        return $this->element === null && count($this->stack) == 0;
+        return $this->element === null && count($this->stack) === 0;
     }
 
     /** Absorbing another Where instance. */
@@ -199,8 +202,14 @@ class Where implements \Stringable
         return $this->element !== null;
     }
 
+    /** @throws FoundationException if this clause has no element (empty, or a combination of clauses). */
     public function getElement(): string
     {
+        if ($this->element === null) {
+            // Used to end in a TypeError.
+            throw new FoundationException('This Where clause has no element: it is empty or combines other clauses.');
+        }
+
         return $this->element;
     }
 
@@ -217,7 +226,6 @@ class Where implements \Stringable
 
     /**
      * @param array<int, Where> $stack
-     * @return Where
      */
     public function setStack(array $stack): Where
     {
@@ -229,9 +237,7 @@ class Where implements \Stringable
     /**
      * A constructor you can chain from.
      *
-     * @param string|null $element
      * @param array<int, mixed> $values
-     * @return Where
      */
     public static function create(?string $element = null, array $values = []): Where
     {
@@ -242,7 +248,6 @@ class Where implements \Stringable
      * orWhere
      *
      * @param array<int, mixed> $values
-     * @return Where
      */
     public function orWhere(mixed $element, array $values = []): Where
     {
@@ -263,7 +268,7 @@ class Where implements \Stringable
 
         $stack = array_map(fn (Where $where): string => $where->parse(), $this->stack);
 
-        return sprintf('(%s)', join(sprintf(' %s ', $this->operator), $stack));
+        return sprintf('(%s)', implode(sprintf(' %s ', $this->operator), $stack));
     }
 
     /**
@@ -278,13 +283,15 @@ class Where implements \Stringable
         }
 
         if ($this->hasElement()) {
-            return $this->values;
+            // Renumbered too: a caller merging the values of several clauses must not lose those sharing a key.
+            return array_values($this->values);
         }
 
         $values = [];
 
         foreach ($this->stack as $where) {
-            $values[] = $where->getValues();
+            // Renumbered: array_merge() keeps one value per string key, and each condition has its own parameters.
+            $values[] = array_values($where->getValues());
         }
 
         return array_merge(...$values);

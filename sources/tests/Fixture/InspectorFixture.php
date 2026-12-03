@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 /*
  * This file is part of the Pomm's Foundation package.
  *
@@ -9,7 +11,7 @@
  * file that was distributed with this source code.
  */
 
-namespace PommProject\Foundation\Test\Fixture;
+namespace PommProject\Foundation\Tests\Fixture;
 
 use PommProject\Foundation\Client\Client;
 use PommProject\Foundation\Exception\ConnectionException;
@@ -20,6 +22,8 @@ use PommProject\Foundation\Session\ResultHandler;
 class InspectorFixture extends Client
 {
     /**
+     * @return ResultHandler|array<int, ResultHandler>
+     *
      * @throws SqlException|FoundationException|ConnectionException
      */
     protected function executeAnonymousQuery(string $sql): ResultHandler|array
@@ -59,13 +63,13 @@ class InspectorFixture extends Client
             "comment on column inspector_test.with_complex_pk.with_complex_pk_id is 'Test comment'",
             "commit",
         ];
-        $this->executeAnonymousQuery(join('; ', $sql));
+        $this->executeAnonymousQuery(implode('; ', $sql));
     }
 
     /**
      * @throws SqlException|FoundationException|ConnectionException
      */
-    public function renamePks($table, $old_pk, $new_pk): void
+    public function renamePks(string $table, string $old_pk, string $new_pk): void
     {
         $sql = sprintf(
             'alter table inspector_test."%s" rename "%s" to "%s"',

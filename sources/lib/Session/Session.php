@@ -14,14 +14,30 @@ namespace PommProject\Foundation\Session;
 use PommProject\Foundation\Client\ClientHolder;
 use PommProject\Foundation\Client\ClientInterface;
 use PommProject\Foundation\Client\ClientPoolerInterface;
+use PommProject\Foundation\Converter\ConverterClient;
 use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Inflector;
+use PommProject\Foundation\Inspector\Inspector;
+use PommProject\Foundation\Internal\StringCoercion;
+use PommProject\Foundation\Listener\Listener;
+use PommProject\Foundation\Observer\Observer;
+use PommProject\Foundation\PreparedQuery\PreparedQuery;
+use PommProject\Foundation\QueryManager\QueryManagerInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
 use Psr\Log\LoggerInterface;
 
 /**
  * Public API to share the database connection. IO are shared amongst clients which are stored in a ClientHolder.
+ *
+ * Shortcuts to the clients of the poolers registered by the default SessionBuilder, resolved by __call():
+ *
+ * @method QueryManagerInterface getQueryManager(?string $identifier = null) Default: SimpleQueryManager.
+ * @method Inspector getInspector(?string $identifier = null) Default: Inspector.
+ * @method PreparedQuery getPreparedQuery(string $sql)
+ * @method ConverterClient getConverter(string $type)
+ * @method Observer getObserver(string $channel)
+ * @method Listener getListener(string $name)
  *
  * @copyright   2014 - 2015 Grégoire HUBERT
  * @author      Grégoire HUBERT
@@ -57,9 +73,9 @@ class Session implements LoggerAwareInterface
     /** Gently shutdown all clients when the Session is getting down prior to connection termination. */
     public function shutdown(): void
     {
-        $exceptions = $this->clientHolder->shutdown();
+        $exceptions = $this->clientHolderOrNew()->shutdown();
 
-        if ($this->logger !== null) {
+        if ($this->logger instanceof LoggerInterface) {
             foreach ($exceptions as $exception) {
                 $this->logger->error('Exception caught during shutdown', ['exception' => $exception]);
             }
@@ -75,7 +91,7 @@ class Session implements LoggerAwareInterface
     /** Return true if a logger is set. */
     public function hasLogger(): bool
     {
-        return $this->logger !== null;
+        return $this->logger instanceof LoggerInterface;
     }
 
     /** Return the session's stamp if any */
@@ -94,10 +110,10 @@ class Session implements LoggerAwareInterface
     public function registerClient(ClientInterface $client): Session
     {
         $client->initialize($this);
-        $this->clientHolder->add($client);
+        $this->clientHolderOrNew()->add($client);
 
         if ($this->hasLogger()) {
-            $this->getLogger()->debug(
+            $this->getLogger()?->debug(
                 "Pomm: Registering new client",
                 [
                     'type' => $client->getClientType(),
@@ -118,7 +134,7 @@ class Session implements LoggerAwareInterface
     /** Tell if a client exist or not. */
     public function hasClient(string $type, string $name): bool
     {
-        return $this->clientHolder->has($type, $name);
+        return $this->clientHolderOrNew()->has($type, $name);
     }
 
     /** Add or replace a Client pooler for the specified type. */
@@ -133,7 +149,7 @@ class Session implements LoggerAwareInterface
 
         if ($this->hasLogger()) {
             $this->getLogger()
-                ->debug(
+                ?->debug(
                     "Pomm: Registering new client pooler.",
                     ['type' => $clientPooler->getPoolerType()]
                 );
@@ -145,12 +161,11 @@ class Session implements LoggerAwareInterface
     /**
      * Return all instances of clients for a given type.
      *
-     * @param string $type
      * @return array<string, ClientInterface>
      */
     public function getAllClientForType(string $type): array
     {
-        return $this->clientHolder->getAllFor($type);
+        return $this->clientHolderOrNew()->getAllFor($type);
     }
 
     /**
@@ -159,9 +174,7 @@ class Session implements LoggerAwareInterface
      * @throws FoundationException      if no poolers found
      * @throws \BadFunctionCallException if unknown method
      *
-     * @param string $method
      * @param array<int, mixed> $arguments
-     * @return ClientInterface
      */
     public function __call(string $method, array $arguments): ClientInterface
     {
@@ -169,9 +182,15 @@ class Session implements LoggerAwareInterface
             throw new \BadFunctionCallException(sprintf("Unknown method 'Session::%s()'.", $method));
         }
 
+        // Converted as PHP's coercive mode converted it for the ?string identifier; it raised a TypeError otherwise.
+        $argument = $arguments[0] ?? null;
+        $identifier = StringCoercion::toNullableStringOr($argument, fn (): FoundationException => new FoundationException(
+            sprintf("Session::%s() expects a client identifier string, '%s' given.", $method, get_debug_type($argument))
+        ));
+
         return $this->getClientUsingPooler(
             Inflector::underscore($matches[1]),
-            !empty($arguments) ? $arguments[0] : null
+            $identifier
         );
     }
 
@@ -182,13 +201,16 @@ class Session implements LoggerAwareInterface
      */
     public function getClientUsingPooler(string $type, ?string $identifier): ClientInterface
     {
+        // ClientPoolerInterface::getClient() declares a string, but the poolers that have a default client
+        // (query_manager, inspector) accept null, which the __call() shortcuts rely on (getQueryManager()).
+        // @phpstan-ignore argument.type
         return $this->getPoolerForType($type)->getClient($identifier);
     }
 
     /** Return a Client from its type and identifier. */
     public function getClient(?string $type, string $identifier): ?ClientInterface
     {
-        return $this->clientHolder->get($type, $identifier);
+        return $this->clientHolderOrNew()->get($type, $identifier);
     }
 
     /**
@@ -213,7 +235,7 @@ class Session implements LoggerAwareInterface
                 sprintf(
                     $errorMessage,
                     $type,
-                    join(', ', $this->getRegisterPoolersNames())
+                    implode(', ', $this->getRegisterPoolersNames())
                 )
             );
         }
@@ -235,5 +257,14 @@ class Session implements LoggerAwareInterface
     public function getRegisterPoolersNames(): array
     {
         return array_keys($this->clientPoolers);
+    }
+
+    /**
+     * The client holder, created on first use when a subclass left the protected property null
+     * (the constructor applies the same rule to a null argument).
+     */
+    private function clientHolderOrNew(): ClientHolder
+    {
+        return $this->clientHolder ??= new ClientHolder();
     }
 }

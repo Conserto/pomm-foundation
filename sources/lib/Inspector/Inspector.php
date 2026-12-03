@@ -24,6 +24,16 @@ use PommProject\Foundation\Where;
  * @author    Grégoire HUBERT
  * @license   X11 {@link http://opensource.org/licenses/mit-license.php}
  * @see       Client
+ *
+ * @phpstan-type FieldInfo array{
+ *     name: string,
+ *     type: string,
+ *     default: ?string,
+ *     is_notnull: bool,
+ *     comment: ?string,
+ *     position: int,
+ *     is_primary: bool,
+ * }
  */
 class Inspector extends Client
 {
@@ -55,7 +65,8 @@ class Inspector extends Client
                 d.description as "comment",
                 count(c)      as "relations"
             from pg_catalog.pg_namespace n
-                left join pg_catalog.pg_description d on n.oid = d.objoid
+                left join pg_catalog.pg_description d on
+                    n.oid = d.objoid and d.classoid = 'pg_catalog.pg_namespace'::regclass and d.objsubid = 0
                 left join pg_catalog.pg_class c on
                     c.relnamespace = n.oid and c.relkind in ('r', 'v')
             where :condition
@@ -64,7 +75,11 @@ class Inspector extends Client
             SQL;
         $condition = new Where('n.nspname !~ $* and n.nspname <> $*', ['^pg_', 'information_schema']);
 
-        return $this->executeSql($sql, $condition);
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<array{name: string, oid: int, comment: ?string, relations: int}> $iterator */
+        $iterator = $this->executeSql($sql, $condition);
+
+        return $iterator;
     }
 
     /**
@@ -87,19 +102,22 @@ class Inspector extends Client
         $where = Where::create('n.nspname =  $*', [$schema])
             ->andWhere('c.relname = $*', [$table]);
 
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<array{oid: int}> $iterator */
         $iterator = $this->executeSql($sql, $where);
 
-        return $iterator->isEmpty() ? null : $iterator->current()['oid'];
+        return $iterator->isEmpty() ? null : ($iterator->current()['oid'] ?? null);
     }
 
     /**
-     * Get table's field information. If no fields are found, null is returned.
+     * Get table's field information, in column order: an empty iterator when the relation has no field or does not
+     * exist. default is the default expression, or the generation expression of a generated column, as SQL text.
      *
      * @throws FoundationException
      *
-     * @return ConvertedResultIterator<array{name: string, type: string, default: mixed, is_notnull: bool, comment: ?string, is_primary: bool}>
+     * @return ConvertedResultIterator<FieldInfo>
      */
-    public function getTableFieldInformation(int $oid): ?ConvertedResultIterator
+    public function getTableFieldInformation(int $oid): ConvertedResultIterator
     {
         $sql = <<<SQL
             select
@@ -112,12 +130,13 @@ class Inspector extends Client
                 att.attnotnull   as "is_notnull",
                 dsc.description  as "comment",
                 att.attnum       as "position",
-                att.attnum = any(ind.indkey) as "is_primary"
+                coalesce(att.attnum = any((ind.indkey::int2[])[0:ind.indnkeyatts - 1]), false) as "is_primary"
             from
               pg_catalog.pg_attribute att
                 join pg_catalog.pg_type  typ  on att.atttypid = typ.oid
                 join pg_catalog.pg_class cla  on att.attrelid = cla.oid
-                left join pg_catalog.pg_description dsc on cla.oid = dsc.objoid and att.attnum = dsc.objsubid
+                left join pg_catalog.pg_description dsc on
+                    cla.oid = dsc.objoid and dsc.classoid = 'pg_catalog.pg_class'::regclass and att.attnum = dsc.objsubid
                 left join pg_catalog.pg_attrdef def     on att.attrelid = def.adrelid and att.attnum = def.adnum
                 left join pg_catalog.pg_index ind       on cla.oid = ind.indrelid and ind.indisprimary
                 left join pg_catalog.pg_namespace name  on typ.typnamespace = name.oid
@@ -130,15 +149,17 @@ class Inspector extends Client
             ->andWhere('att.attnum > 0')
             ->andWhere('not att.attisdropped');
 
-        return $this->executeSql($sql, $where);
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<FieldInfo> $iterator */
+        $iterator = $this->executeSql($sql, $where);
+
+        return $iterator;
     }
 
     /**
      * Return the given schema oid, null if the schema is not found.
      *
-     * @param string $schema
      * @param Where|null $where optional where clause.
-     * @return int|null
      * @throws FoundationException
      */
     public function getSchemaOid(string $schema, ?Where $where = null): ?int
@@ -156,9 +177,11 @@ class Inspector extends Client
                 :condition
             SQL;
 
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<array{oid: int}> $iterator */
         $iterator = $this->executeSql($sql, $condition);
 
-        return $iterator->isEmpty() ? null : $iterator->current()['oid'];
+        return $iterator->isEmpty() ? null : ($iterator->current()['oid'] ?? null);
     }
 
     /**
@@ -166,7 +189,6 @@ class Inspector extends Client
      *
      * @throws FoundationException
      *
-     * @param int $tableOid
      * @return array<int, string>
      */
     public function getPrimaryKey(int $tableOid): array
@@ -179,7 +201,7 @@ class Inspector extends Client
                     from
                         pg_catalog.pg_attribute att
                             join pg_catalog.pg_index ind on
-                                att.attrelid = ind.indrelid and att.attnum = any(ind.indkey)
+                                att.attrelid = ind.indrelid and att.attnum = any((ind.indkey::int2[])[0:ind.indnkeyatts - 1])
                     where
                         :condition
                     order by att.attnum asc
@@ -190,9 +212,17 @@ class Inspector extends Client
             Where::create('ind.indrelid = $*', [$tableOid])
             ->andWhere('ind.indisprimary');
 
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var array{fields: list<string|null>|null}|null $pk */
         $pk = $this->executeSql($sql, $condition)->current();
+        $fields = $pk['fields'] ?? null;
 
-        return ($pk['fields'] === null || $pk['fields'][0] === null) ? [] : array_reverse($pk['fields']);
+        if ($fields === null || ($fields[0] ?? null) === null) {
+            return [];
+        }
+
+        /** @var list<string> $fields a primary key has no null attribute name */
+        return array_reverse($fields);
     }
 
     /**
@@ -225,16 +255,20 @@ class Inspector extends Client
             from
                 pg_catalog.pg_class cl
                     left join pg_catalog.pg_description des on
-                        cl.oid = des.objoid and des.objsubid = 0
+                        cl.oid = des.objoid and des.classoid = 'pg_catalog.pg_class'::regclass and des.objsubid = 0
             where :condition
             order by name asc
             SQL;
 
-        return $this->executeSql($sql, $condition);
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<array{name: string, type: string, oid: int, comment: ?string}> $iterator */
+        $iterator = $this->executeSql($sql, $condition);
+
+        return $iterator;
     }
 
     /**
-     * Return the comment on a table if set. Null otherwise.
+     * Return the comment on a table if set, null otherwise: the comments on its columns are not the table's.
      *
      * @throws FoundationException
      */
@@ -244,10 +278,14 @@ class Inspector extends Client
             select description from pg_catalog.pg_description where :condition
             SQL;
 
-        $where    = Where::create('objoid = $*', [$tableOid]);
+        $where    = Where::create('objoid = $*', [$tableOid])
+            ->andWhere("classoid = 'pg_catalog.pg_class'::regclass")
+            ->andWhere('objsubid = 0');
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<array{description: ?string}> $iterator */
         $iterator = $this->executeSql($sql, $where);
 
-        return $iterator->isEmpty() ? null : $iterator->current()['description'];
+        return $iterator->isEmpty() ? null : ($iterator->current()['description'] ?? null);
     }
 
     /**
@@ -277,6 +315,8 @@ class Inspector extends Client
             $sql = strtr($sql, [':join' => '']);
         }
 
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<array{oid: int, category: string}> $iterator */
         $iterator = $this->executeSql($sql, $condition);
 
         return $iterator->isEmpty() ? null : $iterator->current();
@@ -304,6 +344,8 @@ class Inspector extends Client
             where
                 :condition
             SQL;
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<array{name: string, category: string}> $iterator */
         $iterator = $this->executeSql($sql, Where::create('t.oid = $*', [$oid]));
 
         return $iterator->isEmpty() ? null : $iterator->current();
@@ -331,11 +373,13 @@ class Inspector extends Client
             select array_agg(label) as labels from enum_value
             SQL;
 
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var array{labels: list<string>|null}|null $result */
         $result = $this
             ->executeSql($sql, Where::create('e.enumtypid = $*', [$oid]))
             ->current();
 
-        return $result['labels'];
+        return $result['labels'] ?? null;
     }
 
     /**
@@ -360,7 +404,11 @@ class Inspector extends Client
                 :condition
             SQL;
 
-        return $this->executeSql($sql, Where::create('orig.oid = $*', [$oid]));
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var ConvertedResultIterator<array{name: string, type: string}> $iterator */
+        $iterator = $this->executeSql($sql, Where::create('orig.oid = $*', [$oid]));
+
+        return $iterator;
     }
 
     /**
@@ -370,7 +418,14 @@ class Inspector extends Client
      */
     public function getVersion(): string
     {
+        // Row shape given by the SQL above, which PHPStan cannot read.
+        /** @var array{server_version: string}|null $row */
         $row = $this->executeSql("show server_version")->current();
+
+        if ($row === null) {
+            // Used to be a TypeError.
+            throw new FoundationException('The server did not return its version.');
+        }
 
         return $row['server_version'];
     }
@@ -380,9 +435,7 @@ class Inspector extends Client
      *
      * @throws FoundationException
      *
-     * @param Where|null $condition
-     * @param string $sql
-     * @return ConvertedResultIterator<mixed>
+     * @return ConvertedResultIterator<array<string, mixed>>
      */
     protected function executeSql(string $sql, ?Where $condition = null): ConvertedResultIterator
     {

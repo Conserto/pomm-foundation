@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 /*
  * This file is part of PommProject's Foundation package.
  *
@@ -26,10 +28,22 @@ class NumRange extends BaseRange
         return '/(empty)|([\[\(])(-?[0-9\.]+)?, *(-?[0-9\.]+)?([\]\)])/';
     }
 
-    /** @see BaseRange */
+    /**
+     * An int or a float, as PHP reads the number. The pattern also matches texts such as '1.2.3' that are not numbers.
+     *
+     * @see BaseRange
+     * @throws \InvalidArgumentException
+     */
     protected function getSubElement(string $element): float|int|null
     {
-        /** @phpstan-ignore-next-line */
-        return $element !== '' ? $element + 0 : null;
+        if ($element === '') {
+            return null;
+        }
+
+        if (!is_numeric($element)) {
+            throw new \InvalidArgumentException(sprintf("Could not parse range bound '%s'.", $element));
+        }
+
+        return $element + 0;
     }
 }

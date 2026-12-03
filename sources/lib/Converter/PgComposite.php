@@ -35,12 +35,11 @@ class PgComposite extends ArrayTypeConverter
     }
 
     /**
+     * Quotes and escapes are read as PostgreSQL writes them, and an empty field is SQL NULL.
+     *
      * @throws FoundationException
      * @see ConverterInterface
      *
-     * @param string $type
-     * @param Session $session
-     * @param string|null $data
      * @return array<string, mixed>|null
      */
     public function fromPg(?string $data, string $type, Session $session): ?array
@@ -49,7 +48,18 @@ class PgComposite extends ArrayTypeConverter
             return null;
         }
 
-        $values = str_getcsv(stripcslashes(trim($data, '()')), escape: "\\");
+        $values = CompositeLiteral::parse($data);
+
+        // A composite without fields is written '()', which reads as one empty field.
+        if ($this->structure === [] && $values === [null]) {
+            $values = [];
+        }
+
+        if (count($values) !== count($this->structure)) {
+            throw new ConverterException(
+                sprintf('Composite type "%s": %d fields read, %d expected.', $type, count($values), count($this->structure))
+            );
+        }
 
         return $this->convertArrayFromPg(array_combine(array_keys($this->structure), $values), $session);
     }
@@ -61,15 +71,15 @@ class PgComposite extends ArrayTypeConverter
     public function toPg(mixed $data, string $type, Session $session): string
     {
         if ($data === null) {
-            return sprintf("NULL::%s", $type);
+            return sprintf("NULL::%s", PgTypeName::quote($type));
         }
 
-        $this->checkArray($data);
+        $data = $this->checkArray($data);
 
         return sprintf(
             "ROW(%s)::%s",
-            join(',', $this->convertArrayToPg($data, $session)),
-            $type
+            implode(',', $this->convertArrayToPg($data, $session)),
+            PgTypeName::quote($type)
         );
     }
 
@@ -83,28 +93,15 @@ class PgComposite extends ArrayTypeConverter
             return null;
         }
 
-        $this->checkArray($data);
+        $data = $this->checkArray($data);
 
-        return
-            sprintf(
-                "(%s)",
-                join(',', array_map(
-                    fn (mixed $val): mixed => match (true) {
-                        (null === $val) => '',
-                        ('' === $val) => '""',
-                        (bool) preg_match('/[,\s()]/', (string) $val) =>
-                            sprintf('"%s"', str_replace('"', '""', $val)),
-                        default => $val,
-                    },
-                    $this->convertArrayToPgStandardFormat($data, $session)
-                ))
-            );
+        return CompositeLiteral::write($this->convertArrayToPgStandardFormat($data, $session));
     }
 
     /**
      * @throws FoundationException
      *
-     * @param array<string, mixed> $data
+     * @param array<string, string|null> $data
      * @return array<string, mixed>
      */
     private function convertArrayFromPg(array $data, Session $session): array
@@ -123,7 +120,7 @@ class PgComposite extends ArrayTypeConverter
     /**
      * @throws FoundationException
      *
-     * @param array<string, mixed> $data
+     * @param array<array-key, mixed> $data
      * @return array<string, string>
      */
     private function convertArrayToPg(array $data, Session $session): array
@@ -142,7 +139,7 @@ class PgComposite extends ArrayTypeConverter
     /**
      * @throws FoundationException
      *
-     * @param array<string, mixed> $data
+     * @param array<array-key, mixed> $data
      * @return array<string, ?string>
      */
     private function convertArrayToPgStandardFormat(array $data, Session $session): array

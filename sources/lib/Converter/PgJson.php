@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 /*
  * This file is part of Pomm's Foundation package.
  *
@@ -22,7 +24,7 @@ use PommProject\Foundation\Session\Session;
  * @license   X11 {@link http://opensource.org/licenses/mit-license.php}
  * @see       ConverterInterface
  */
-class PgJson implements ConverterInterface
+class PgJson implements ArrayValueConverterInterface
 {
     /** Configure the JSON converter to decode JSON as StdObject instances or arrays (default). */
     public function __construct(protected bool $isArray = true)
@@ -63,8 +65,8 @@ class PgJson implements ConverterInterface
     {
         return
             $data !== null
-            ? sprintf("json '%s'", $this->jsonEncode($data))
-            : sprintf("NULL::%s", $type);
+            ? sprintf('%s %s', PgTypeName::quote($type), $session->getConnection()->escapeLiteral($this->jsonEncode($data)))
+            : sprintf("NULL::%s", PgTypeName::quote($type));
     }
 
     /**

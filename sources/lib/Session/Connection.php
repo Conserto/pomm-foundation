@@ -45,11 +45,9 @@ class Connection
      * @throws ConnectionException if pgsql extension is missing
      * @throws FoundationException
      *
-     * @param string $dsn
-     * @param bool $persist
      * @param array<string, mixed> $configuration
      */
-    public function __construct(string $dsn, bool $persist = false, array $configuration = [])
+    public function __construct(#[\SensitiveParameter] string $dsn, bool $persist = false, array $configuration = [])
     {
         if (!function_exists('pg_connection_status')) {
             throw new ConnectionException(
@@ -62,10 +60,16 @@ class Connection
         $this->configurator->addConfiguration($configuration);
     }
 
-    /** Close the connection if any. */
+    /**
+     * Close the connection if any. A persistent connection, which pg_close() leaves open, is reset first, at best.
+     */
     public function close(): Connection
     {
-        if ($this->hasHandler()) {
+        if ($this->handler instanceof PgSqlConnection) {
+            if ($this->configurator->getPersist()) {
+                $this->releasePersistentConnection($this->handler);
+            }
+
             pg_close($this->handler);
             $this->handler = null;
             $this->isClosed = true;
@@ -110,16 +114,22 @@ class Connection
     protected function getHandler(): PgSqlConnection
     {
         switch ($this->getConnectionStatus()) {
-            case static::CONNECTION_STATUS_NONE:
+            case self::CONNECTION_STATUS_NONE:
                 $this->launch();
                 // no break
-            case static::CONNECTION_STATUS_GOOD:
-                return $this->handler;
-            case static::CONNECTION_STATUS_BAD:
+            case self::CONNECTION_STATUS_GOOD:
+                if ($this->handler instanceof PgSqlConnection) {
+                    return $this->handler;
+                }
+
+                throw new ConnectionException(
+                    "Connection has unexpected status."
+                );
+            case self::CONNECTION_STATUS_BAD:
                 throw new ConnectionException(
                     "Connection problem. Read your server's log about this, I have no more informations."
                 );
-            case static::CONNECTION_STATUS_CLOSED:
+            case self::CONNECTION_STATUS_CLOSED:
                 throw new ConnectionException(
                     "Connection has been closed, no further queries can be sent."
                 );
@@ -133,21 +143,26 @@ class Connection
     /** Tell if a handler is set or not. */
     protected function hasHandler(): bool
     {
-        return $this->handler !== null;
+        return $this->handler instanceof PgSqlConnection;
     }
 
     /** Return a connection status. */
     public function getConnectionStatus(): int
     {
         if (!$this->hasHandler()) {
-            return $this->isClosed ? static::CONNECTION_STATUS_CLOSED : static::CONNECTION_STATUS_NONE;
+            return $this->isClosed ? self::CONNECTION_STATUS_CLOSED : self::CONNECTION_STATUS_NONE;
+        }
+
+        if (!$this->handler instanceof PgSqlConnection) {
+            // hasHandler() is overridable: without an actual handler, behave as if there were none.
+            return $this->isClosed ? self::CONNECTION_STATUS_CLOSED : self::CONNECTION_STATUS_NONE;
         }
 
         if (@pg_connection_status($this->handler) === \PGSQL_CONNECTION_OK) {
-            return static::CONNECTION_STATUS_GOOD;
+            return self::CONNECTION_STATUS_GOOD;
         }
 
-        return static::CONNECTION_STATUS_BAD;
+        return self::CONNECTION_STATUS_BAD;
     }
 
     /**
@@ -157,7 +172,70 @@ class Connection
      */
     public function getTransactionStatus(): int
     {
+        if (!$this->handler instanceof PgSqlConnection) {
+            // No connection opened yet (or closed): no transaction can be in progress. Used to be a TypeError.
+            return \PGSQL_TRANSACTION_UNKNOWN;
+        }
+
         return pg_transaction_status($this->handler);
+    }
+
+    /**
+     * A persistent connection outlives the session that closes it: undo what the session leaves, so that its
+     * transaction and its locks (FOR UPDATE, advisory locks) do not wait for the next session to open the connection,
+     * which can take long in a worker. At best: a query still running is cancelled and the results not read are
+     * dropped, but a COPY in progress is left as it is (PHP cannot end it), and nothing is raised or reported. The
+     * reset when the connection is opened again covers what is left, as for a session that died without closing.
+     */
+    private function releasePersistentConnection(PgSqlConnection $handler): void
+    {
+        // Silent too: a connection the server closed (restart, idle timeout) still looks open until its first query
+        // fails, with a PHP warning that error loggers would record at every close.
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            if (pg_connection_busy($handler)) {
+                pg_cancel_query($handler);
+            }
+
+            // pg_query() would drop them too, with a notice a strict error handler turns into an exception.
+            while (($result = pg_get_result($handler)) !== false) {
+                if (in_array(pg_result_status($result), [\PGSQL_COPY_IN, \PGSQL_COPY_OUT], true)) {
+                    return;
+                }
+            }
+
+            $this->resetPersistentConnection($handler);
+        } catch (\Throwable) {
+            // Left to the reset when the connection is opened again.
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * A persistent connection comes back as the earlier session of the process left it: a session that closed it
+     * reset it already, but one that died did not. Roll back a transaction left open (PHP does it only at the end of a
+     * web request), reset the session with DISCARD ALL (prepared statements, advisory locks, LISTEN, temporary tables,
+     * settings), and drop the notifications libpq already received for it.
+     *
+     * @throws ConnectionException
+     */
+    private function resetPersistentConnection(PgSqlConnection $handler): void
+    {
+        $queries = pg_transaction_status($handler) === \PGSQL_TRANSACTION_IDLE ? [] : ['rollback'];
+
+        foreach ([...$queries, 'discard all'] as $sql) {
+            if (pg_query($handler, $sql) === false) {
+                throw new ConnectionException(
+                    sprintf("Could not reset the persistent connection ('%s'): %s", $sql, pg_last_error($handler))
+                );
+            }
+        }
+
+        while (pg_get_notify($handler) !== false) {
+            // Dropped: received for the earlier session.
+        }
     }
 
     /**
@@ -170,30 +248,40 @@ class Connection
         $string = $this->configurator->getConnectionString();
         $persist = $this->configurator->getPersist();
 
-        if ($persist) {
-            $handler = pg_connect($string, \PGSQL_CONNECT_FORCE_NEW);
-        } else {
-            $handler = pg_pconnect($string);
-        }
+        // A persistent connection is kept by the PHP process and reused; otherwise a new one is opened.
+        $handler = $persist ? pg_pconnect($string) : pg_connect($string, \PGSQL_CONNECT_FORCE_NEW);
 
         if ($handler === false) {
             throw new ConnectionException(
                 sprintf(
                     "Error connecting to the database with parameters '%s'.",
-                    preg_replace('/password=[^ ]+/', 'password=xxxx', $string)
+                    // The password is always the last parameter of the connection string and may contain
+                    // spaces once URL-decoded: mask everything after it.
+                    preg_replace('/password=.*$/s', 'password=xxxx', $string)
                 )
             );
-        } else {
-            $this->handler = $handler;
         }
+        $this->handler = $handler;
 
-        if ($this->getConnectionStatus() !== static::CONNECTION_STATUS_GOOD) {
-            throw new ConnectionException(
-                "Connection open but in a bad state. Read your database server log to learn more about this."
-            );
+        try {
+            if ($this->getConnectionStatus() !== self::CONNECTION_STATUS_GOOD) {
+                throw new ConnectionException(
+                    "Connection open but in a bad state. Read your database server log to learn more about this."
+                );
+            }
+
+            if ($persist) {
+                $this->resetPersistentConnection($handler);
+            }
+
+            $this->sendConfiguration();
+        } catch (\Throwable $exception) {
+            // A connection not reset or not configured must not be used: the next query opens it again.
+            pg_close($handler);
+            $this->handler = null;
+
+            throw $exception;
         }
-
-        $this->sendConfiguration();
 
         return $this;
     }
@@ -207,7 +295,7 @@ class Connection
     {
         $sql = [];
 
-        if ($this->handler === null) {
+        if (!$this->handler instanceof PgSqlConnection) {
             throw new ConnectionException("Handler must be set before sendConfiguration call.");
         }
 
@@ -215,14 +303,21 @@ class Connection
             $sql[] = sprintf(
                 "set %s = %s",
                 pg_escape_identifier($this->handler, $setting),
+                // @phpstan-ignore cast.string (connection settings are cast to string, as they always were)
                 pg_escape_literal($this->handler, (string) $value)
             );
         }
 
-        if (!empty($sql)) {
+        if ($sql !== []) {
+            $handler = $this->getHandler();
+            $result = pg_query($handler, implode('; ', $sql));
             $this->testQuery(
-                pg_query($this->getHandler(), join('; ', $sql)),
-                sprintf("Error while applying settings '%s'.", join('; ', $sql))
+                $result,
+                sprintf(
+                    "Error while applying settings '%s'%s",
+                    implode('; ', $sql),
+                    $result === false ? ': ' . pg_last_error($handler) : '.'
+                )
             );
         }
 
@@ -273,7 +368,6 @@ class Connection
      * @throws FoundationException if the result is an error.
      * @throws SqlException if the result is an error.
      *
-     * @param string|null $sql
      * @return ResultHandler|array<int, ResultHandler>
      */
     protected function getQueryResult(?string $sql = null): ResultHandler|array
@@ -284,13 +378,13 @@ class Connection
             $status = pg_result_status($result);
 
             if ($status !== \PGSQL_COMMAND_OK && $status !== \PGSQL_TUPLES_OK) {
-                throw new SqlException($result, $sql);
+                throw new SqlException($result, $sql ?? '');
             }
 
             $results[] = new ResultHandler($result);
         }
 
-        if (empty($results)) {
+        if ($results === []) {
             throw new ConnectionException(
                 sprintf("There are no waiting results in connection.\nQuery = '%s'.", $sql)
             );
@@ -308,7 +402,14 @@ class Connection
      */
     public function escapeIdentifier(?string $string): string
     {
-        return \pg_escape_identifier($this->getHandler(), $string ?? '');
+        $handler = $this->getHandler();
+        $escaped = \pg_escape_identifier($handler, $string ?? '');
+
+        if ($escaped === false) {
+            throw new ConnectionException(sprintf('Could not escape identifier: %s', pg_last_error($handler)));
+        }
+
+        return $escaped;
     }
 
     /**
@@ -318,7 +419,15 @@ class Connection
      */
     public function escapeLiteral(?string $string): string
     {
-        return \pg_escape_literal($this->getHandler(), $string ?? '');
+        $handler = $this->getHandler();
+        $escaped = \pg_escape_literal($handler, $string ?? '');
+
+        if ($escaped === false) {
+            // The value itself is not echoed: it may be sensitive.
+            throw new ConnectionException(sprintf('Could not escape literal: %s', pg_last_error($handler)));
+        }
+
+        return $escaped;
     }
 
     /**
@@ -340,8 +449,7 @@ class Connection
     /**
      * Execute an asynchronous query with parameters and send the results.
      *
-     * @param string $query
-     * @param  array<int, string> $parameters
+     * @param  array<int, mixed> $parameters converted by pg_send_query_params() (null is SQL NULL)
      * @return ResultHandler query result wrapper
      * @throws SqlException|ConnectionException|FoundationException
      */
@@ -350,11 +458,20 @@ class Connection
         $res = pg_send_query_params($this->getHandler(), $query, $parameters);
 
         try {
-            return $this->testQuery($res, $query)
+            $result = $this->testQuery($res, $query)
                 ->getQueryResult($query);
         } catch (SqlException $e) {
             throw $e->setQueryParameters($parameters);
         }
+
+        if (is_array($result)) {
+            // A parameterized query is a single statement: several results mean pending ones from a previous query.
+            throw new ConnectionException(
+                sprintf("One result was expected, %d received.\nQuery = '%s'.", count($result), $query)
+            );
+        }
+
+        return $result;
     }
 
     /**
@@ -391,22 +508,22 @@ class Connection
     /**
      * Execute a prepared statement. The optional SQL parameter is for debugging purposes only.
      *
-     * @param string $identifier
      * @param array<int, mixed> $parameters
-     * @param string $sql
-     * @return ResultHandler
      * @throws ConnectionException|FoundationException|SqlException
      */
     public function sendExecuteQuery(string $identifier, array $parameters = [], string $sql = ''): ResultHandler
     {
         $ret = pg_send_execute($this->getHandler(), $identifier, $parameters);
 
-        /** @var ResultHandler $result */
-        $result = $this
-            ->testQuery($ret, sprintf("Prepared query '%s'.", $identifier))
-            ->getQueryResult(
-                sprintf("EXECUTE ===\n%s\n ===\nparameters = {%s}", $sql, join(', ', $parameters))
-            );
+        try {
+            /** @var ResultHandler $result */
+            $result = $this
+                ->testQuery($ret, sprintf("Prepared query '%s'.", $identifier))
+                ->getQueryResult(sprintf("EXECUTE ===\n%s\n ===", $sql));
+        } catch (SqlException $e) {
+            // The values may be secrets: they are kept out of the message, which ends up in logs.
+            throw $e->setQueryParameters($parameters);
+        }
 
         return $result;
     }
@@ -433,19 +550,33 @@ class Connection
     {
         $result = pg_set_client_encoding($this->getHandler(), $encoding);
 
-        return $this->testQuery($result != -1, sprintf("Set client encoding to '%s'.", $encoding));
+        return $this->testQuery($result !== -1, sprintf("Set client encoding to '%s'.", $encoding));
     }
 
     /**
      * Get pending notifications. If no notifications are waiting, NULL is returned.
      * Otherwise, an associative array containing the optional data and de backend's PID is returned.
      *
+     * @phpstan-impure each call consumes the pending notification
      * @return array{message: string, pid: int, payload: string}|null
      */
     public function getNotification(): ?array
     {
+        if (!$this->handler instanceof PgSqlConnection) {
+            // No connection opened yet (or closed): nothing can have been notified. Used to be a TypeError.
+            return null;
+        }
+
         $data = pg_get_notify($this->handler, \PGSQL_ASSOC);
 
-        return $data === false ? null : $data;
+        if ($data === false) {
+            return null;
+        }
+
+        return [
+            'message' => (string) $data['message'],
+            'pid' => (int) $data['pid'],
+            'payload' => (string) ($data['payload'] ?? ''),
+        ];
     }
 }

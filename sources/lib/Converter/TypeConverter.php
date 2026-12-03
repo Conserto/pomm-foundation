@@ -11,7 +11,9 @@
 
 namespace PommProject\Foundation\Converter;
 
+use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\ConverterException;
+use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Session\Session;
 
 /**
@@ -50,25 +52,29 @@ abstract class TypeConverter implements ConverterInterface
     }
 
     /**
-     * @throws ConverterException
+     * The object's text is escaped by the connection: it used to be written between quotes as is, and range
+     * descriptions are only checked to contain a range ('[1,2)'); drop table t; --' was accepted).
+     *
+     * @throws ConnectionException|ConverterException|FoundationException
      * @see ConverterInterface
      */
     public function toPg(mixed $data, string $type, Session $session): string
     {
         if ($data === null) {
-            return sprintf("NULL::%s", $type);
-        } else {
-            $dataObject = $this->checkData($data);
-
-            if ($dataObject instanceof \Stringable) {
-                return sprintf("%s('%s')", $type, $dataObject);
-            } else {
-                throw new ConverterException(
-                    sprintf("Unable to transform a '%s' instance to string.", $dataObject::class),
-                    0
-                );
-            }
+            return sprintf("NULL::%s", PgTypeName::quote($type));
         }
+        $dataObject = $this->checkData($data);
+        if ($dataObject instanceof \Stringable) {
+            return sprintf(
+                '%s(%s)',
+                PgTypeName::quote($type),
+                $session->getConnection()->escapeLiteral((string) $dataObject)
+            );
+        }
+        throw new ConverterException(
+            sprintf("Unable to transform a '%s' instance to string.", $dataObject::class),
+            0
+        );
     }
 
     /**
@@ -77,10 +83,19 @@ abstract class TypeConverter implements ConverterInterface
      */
     public function toPgStandardFormat(mixed $data, string $type, Session $session): ?string
     {
-        return
-            $data !== null
-                ? sprintf("%s", str_replace('"', '""', (string) $this->checkData($data)))
-                : null;
+        if ($data === null) {
+            return null;
+        }
+
+        $dataObject = $this->checkData($data);
+        if (!$dataObject instanceof \Stringable) {
+            throw new ConverterException(
+                sprintf("Unable to transform a '%s' instance to string.", $dataObject::class),
+                0
+            );
+        }
+
+        return str_replace('"', '""', (string) $dataObject);
     }
 
     /**
