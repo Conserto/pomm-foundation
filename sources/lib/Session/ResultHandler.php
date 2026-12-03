@@ -13,6 +13,7 @@ namespace PommProject\Foundation\Session;
 
 use PgSql\Result as PgSqlResult;
 use PommProject\Foundation\Exception\FoundationException;
+use PommProject\Foundation\Internal\StringCoercion;
 
 /**
  * Wrap a PostgreSQL query result resource.
@@ -116,7 +117,7 @@ class ResultHandler
     /** Return the field index from its name. */
     protected function getFieldNumber(string $name): int
     {
-        $no = pg_field_num($this->getResult(), "\"$name\"");
+        $no = $this->findFieldNumber($name);
 
         if ($no === -1) {
             throw new \InvalidArgumentException(
@@ -132,6 +133,15 @@ class ResultHandler
     }
 
     /**
+     * The index of the field with exactly this name, -1 if there is none. pg_field_num() reads the name as an SQL
+     * identifier: quoted, it keeps its case, and a quote it holds is doubled.
+     */
+    private function findFieldNumber(string $name): int
+    {
+        return pg_field_num($this->getResult(), sprintf('"%s"', str_replace('"', '""', $name)));
+    }
+
+    /**
      * Fetch a column from a result.
      *
      * @return array<int, string|null>
@@ -141,11 +151,15 @@ class ResultHandler
         return pg_fetch_all_columns($this->getResult(), $this->getFieldNumber($name));
     }
 
-    /** Check if a field exist or not. */
+    /**
+     * Check if a field with exactly this name exists, as the methods reading a field by name look it up. A name given
+     * as another scalar or a Stringable is converted to a string; any other value is no field name.
+     */
     public function fieldExist(mixed $name): bool
     {
-        // @phpstan-ignore argument.type (fieldExist() accepts any value, converted by pg_field_num(), as it always was)
-        return pg_field_num($this->getResult(), $name) > -1;
+        $name = StringCoercion::toString($name);
+
+        return $name !== null && $this->findFieldNumber($name) > -1;
     }
 
     /** Return the type oid of the given field. */

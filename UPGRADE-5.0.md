@@ -2,7 +2,19 @@
 
 This release replaces atoum with PHPUnit 11.5 as the project's test framework: downstream packages that ship their own test suites on top of Foundation's `Tester\*` helpers need the changes described in sections 1 to 6.
 
-It also changes the library itself: `ConverterClient::toPgStandardFormat()` may return null (section 7), and the integer, boolean and date converters follow PostgreSQL instead of silently altering values (section 8). Applications writing untyped data (request or import values, test fixtures) to such columns should read section 8.
+It also changes the library itself. Read the sections that match what your application does:
+
+- `ConverterClient::toPgStandardFormat()` may return null (section 7).
+- The integer, boolean and date converters follow PostgreSQL instead of silently altering values (section 8): applications writing untyped data (request or import values, test fixtures) to such columns should read it.
+- `PgEnum` replaces `PgBackedEnum` and handles pure enums (section 9).
+- The geometric converters write the given type and every digit, and refuse a malformed description (section 10).
+- Values Pomm cannot send to an untyped parameter (`$*`, `$1`) are refused (section 11).
+- Arrays and composite types are read and written as PostgreSQL does (section 12).
+- `connection:persist` is applied as documented: the default no longer opens persistent connections (section 13).
+- Mixed case type names are quoted in the SQL converters write (section 14).
+- Some converters need an open connection to write a value (section 15).
+- `Inspector::getTableFieldInformation()` declares that it never returns null (section 16).
+- `ResultHandler::fieldExist()` looks up the exact field name (section 17).
 
 ## 1. Update your test base classes
 
@@ -223,3 +235,37 @@ Code that worked around the former reading (turning `null` back into `'NULL'`, u
 - **`true`**: a persistent connection, kept by the PHP process and reused. Pomm resets it when a session closes it and again when a session opens it, for a session that died without closing: it rolls back a transaction left open, runs `DISCARD ALL` (prepared statements, advisory locks, `LISTEN`, temporary tables, settings) and drops the notifications already received: two more round trips per session. The reset on close is done at best (a query still running is cancelled; a failure is ignored): what a session that died left stays on the connection until the next one opens it, and in a long-running worker a transaction or a lock can wait for the next job, so keep the default there. Run one session per DSN at a time in a process: sessions on the same DSN share the connection, hence one transaction, and opening one resets the others. Consider `pgsql.auto_reset_persistent`, so that a connection the server closed (restart, timeout) is reopened. See the [PHP caveats](https://www.php.net/manual/en/features.persistent-connections.php).
 
 Who set `connection:persist: true` to get new connections (as the 5.0 test helpers did) must remove it or set it to `false`. Who relied on the persistent connections of the default and wants to keep them must set it to `true`.
+
+## 14. Mixed case type names are quoted
+
+Converters write the type name in SQL (`Status 'a'`, `NULL::Status`, `ARRAY[...]::Status[]`). PostgreSQL folds an unquoted name to lower case, so a type created as `"Status"` was not found. A name part mixing upper and lower case letters is now quoted (`"Status"`, `public."Status"`, `"Status"[]`).
+
+- A name that only worked through folding now fails where a converter writes it (the type given to `toPg()`, model structures): if the type was created as `myenum`, give `myenum`, not `MyEnum`. `$*::type` parameters are not affected: the query is sent as written.
+- Register converters under the name PostgreSQL reports, without quotes (`STATUS` for a type created as `"STATUS"`). Where a converter writes the name, a name needing quotes for another reason than mixed case (`"STATUS"`, a reserved word such as `"order"`) must be given quoted.
+- A custom converter that writes a type name can quote it the same way with `PgTypeName::quote()`.
+
+## 15. Some converters need an open connection to write a value
+
+`toPg()` now escapes through the connection, as `PgString` always did, the values it writes into the SQL: several converters wrote them unescaped, which allowed SQL injection, or now pass a string unchanged to PostgreSQL (section 8). Calling `toPg()` with a session whose connection cannot be opened now fails:
+
+- always for `PgJson`, `PgLtree`, `PgHstore`, `PgEnum`, the range converters and the geometric converters;
+- for `PgInteger`, `PgFloat`, `PgBoolean` and `PgTimestamp`, unless the value is of the converter's own type: an `int` for `PgInteger`, a finite `int` or `float` for `PgFloat`, a `bool` for `PgBoolean`, a `DateTimeInterface` for `PgTimestamp`. Any other value the converter accepts (a string, a float given to `PgInteger`, `NAN`) goes through the connection.
+
+Parameterized queries (`toPgStandardFormat()`) are not affected.
+
+## 16. `Inspector::getTableFieldInformation()` never returns null
+
+It always returned an iterator, empty when the relation has no field or does not exist, but declared `?ConvertedResultIterator`. It now declares `ConvertedResultIterator`:
+
+- A `null` check on its result can be dropped; test `isEmpty()` instead.
+- A subclass of `Inspector` overriding the method must drop the `?` from its return type, or PHP refuses to load it.
+- `is_primary` is `false`, not `null`, for the fields of a table without primary key. The declared row shape now lists `position` (the column number), which the rows already held.
+
+## 17. `ResultHandler::fieldExist()` looks up the exact field name
+
+`fieldExist()` gave the name to PostgreSQL's lookup unquoted, which folds it to lower case, while the methods reading a field by name (`getFieldType()`, `fetchColumn()`, the converted iterators) look up the exact name. It now looks it up as they do, so it answers `true` exactly when reading the field works:
+
+- `fieldExist('Mixed')` finds a field named `Mixed` (it answered `false`); `fieldExist('LOWER')` no longer finds a field named `lower`, nor `fieldExist('"Mixed"')` the field `Mixed`. Give the name as the result reports it.
+- A value that cannot be a name (an array, an object that is not `Stringable`) gives `false` instead of a `TypeError`.
+
+A field whose name holds a double quote (`a"b`) can now be read by its name. Code that worked around it by giving the quote doubled (`getFieldType('a""b')`) must give the name as the result reports it.

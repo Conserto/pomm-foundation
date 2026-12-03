@@ -3,16 +3,15 @@
  * BC BREAK - PHPUnit 11.5 replaces atoum: use VanillaSessionTestCase / FoundationSessionTestCase. See UPGRADE-5.0.md
  * BC BREAK - Integer, boolean and date converters follow PostgreSQL: values PHP silently altered ('abc', '2024-02-30') now fail. See UPGRADE-5.0.md
  * BC BREAK - PgEnum replaces PgBackedEnum (deprecated, removed in 6.0) and also handles pure enums. See UPGRADE-5.0.md
- * BC BREAK - PgEnum reads a label only as the case writes it ('2', not '02'); writing also accepts the raw value
- * BC BREAK - Mixed case type names are quoted in converter SQL: a name relying on case folding (MyEnum for myenum) now fails
+ * BC BREAK - PgEnum reads a label only as the case writes it ('2', not '02'); writing also accepts the raw value. See UPGRADE-5.0.md
+ * BC BREAK - Mixed case type names are quoted in converter SQL: a name relying on case folding (MyEnum for myenum) now fails. See UPGRADE-5.0.md
  * BC BREAK - Geometric converters write the given type (a domain checks its constraints) and refuse a malformed description. See UPGRADE-5.0.md
- * BC BREAK - PgBox::toPg() declares string $type, as PgPoint and PgCircle: a null type raises a TypeError
+ * BC BREAK - PgBox::toPg() declares string $type, as PgPoint and PgCircle: a null type raises a TypeError. See UPGRADE-5.0.md
+ * BC BREAK - Inspector::getTableFieldInformation() declares it never returns null: a subclass overriding it must follow. See UPGRADE-5.0.md
  * BC BREAK - Untyped parameters ($*, $1) refuse arrays, DateTime and resources; bool and float raise a silenced deprecation. See UPGRADE-5.0.md
  * BC BREAK - PgArray / PgComposite read text as PostgreSQL writes it: a 'NULL' element is a string, an empty field is NULL. See UPGRADE-5.0.md
- * BC BREAK - PgArray / PgComposite raise a ConverterException on malformed or empty text, and on a wrong number of composite fields
+ * BC BREAK - PgArray / PgComposite raise a ConverterException on malformed or empty text or a wrong field count. See UPGRADE-5.0.md
  * BC BREAK - connection:persist works as documented: false (the default) opens a new connection, true a persistent one. See UPGRADE-5.0.md
- * A persistent connection is reset when a session closes or opens it: nothing an earlier session left (transaction, lock, statement) carries over
- * Fix a connection whose settings could not be applied being used anyway: the next query opens it again
  * Test sessions open their own connection and are shut down after each test: they must not be shared between tests
  * Calls that ended in a PHP TypeError / Error raise a Pomm exception naming the faulty value or setting
  * Accessors that ended in a TypeError return a default: '' for SqlException error fields, null for getNotification()
@@ -23,12 +22,20 @@
  * The DSN parameters are marked #[\SensitiveParameter]: the password no longer shows in stack traces
  * PgTimestamp raises a ConverterException for a value DateTime cannot hold ('infinity')
  * PgJson::toPg() and PgLtree::toPg() write the given type (jsonb...) instead of always json / ltree
- * PgLtree, PgHstore, range and geometric toPg() need an open connection, as PgString always did
+ * toPg() of PgJson, PgLtree, PgHstore, PgEnum, ranges, geometry, or of a value not of the converter's type needs a connection. See UPGRADE-5.0.md
  * PgCircle::getPointConverter() is deprecated: PgCircle no longer calls it
+ * ResultHandler::fieldExist() looks up the exact name, as reading a field does: no case folding ('LOWER' no longer finds lower). See UPGRADE-5.0.md
+ * PgArray reads multidimensional arrays as nested arrays
+ * PgArray reads and writes box arrays with ';' between elements, as PostgreSQL does
+ * $*::type[][] parameters are recognised as multidimensional arrays
+ * PgArray writes a nested array given for int4[] as a multidimensional array, unless ArrayValueConverterInterface marks it. See UPGRADE-5.0.md
+ * PgArray checks the shape of a multidimensional array as PostgreSQL does: a mismatch raises a ConverterException
+ * A persistent connection is reset when a session closes or opens it: nothing an earlier session left (transaction, lock, statement) carries over
  * Fix SQL injection in toPg() of PgJson, PgFloat, PgLtree, PgHstore and ranges (parameterized queries were not affected)
  * Fix the database password showing in connection error messages
  * Fix query parameter values showing in the message of a failing prepared statement (PostgreSQL's own error text may still quote one)
  * Fix connection string values holding a space, a quote or a backslash: a password could break or alter the connection; a NUL byte is refused
+ * Fix a connection whose settings could not be applied being used anyway: the next query opens it again
  * Fix the PHP 8.5 deprecation "Using null as an array offset" in ClientHolder::get()
  * Fix SimpleQueryManager failing with a TypeError on a null typed parameter
  * Fix PgFloat reading NaN / Infinity as 0.0, and writing floats with 14 digits only (1/3 lost digits)
@@ -36,17 +43,18 @@
  * Fix PgBoolean writing '1', 't', 'true', 'yes' and 'on' as false
  * Fix PgArray writing 'NULL', braces, backslashes, sub-arrays and elements converted to null incorrectly
  * Fix PgComposite writing fields holding a quote or a backslash unescaped
+ * Fix PgArray / PgComposite misreading elements and fields holding quotes, commas, braces or backslashes
  * Fix PgEnum (formerly PgBackedEnum) writing invalid SQL in arrays and composites, and 'NULL::type' for a null parameter
  * Fix PgPoint / PgBox / PgCircle writing 14 digits only and INF as invalid SQL, failing on a circle domain, and refusing x,y,r or inf
  * Fix query parameter types matched by array key instead of position: with named keys, $*::type values were not converted
+ * Fix Inspector::getTableFieldInformation() giving is_primary null instead of false on a table without primary key
+ * Fix Inspector::getPrimaryKey() and is_primary counting the INCLUDE columns of a primary key as part of it
+ * Fix ResultHandler failing to read a field whose name holds a double quote
+ * Fix Inspector::getTableComment() returning a column comment for a table without comment
  * Fix Where::getValues() losing values that share a string key
  * Fix PreparedQuery parsing its SQL at every execute when it has no $* parameter
- * Fix PgArray / PgComposite misreading elements and fields holding quotes, commas, braces or backslashes
- * PgArray reads multidimensional arrays as nested arrays
- * PgArray reads and writes box arrays with ';' between elements, as PostgreSQL does
- * $*::type[][] parameters are recognised as multidimensional arrays
- * PgArray writes a nested array given for int4[] as a multidimensional array, unless ArrayValueConverterInterface marks it. See UPGRADE-5.0.md
- * PgArray checks the shape of a multidimensional array as PostgreSQL does: a mismatch raises a ConverterException
+ * Fix NumRange reading a bound that is not a number: '1.2.3' was read 1.2, it is refused (ConverterException from PgNumRange)
+ * Documentation lists known limits: $*::type names, array types and delimiters, keeping a session while its connection is used
 
 == VERSION 4.0.5
 
