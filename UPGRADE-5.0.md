@@ -15,6 +15,7 @@ It also changes the library itself. Read the sections that match what your appli
 - Some converters need an open connection to write a value (section 15).
 - `Inspector::getTableFieldInformation()` declares that it never returns null (section 16).
 - `ResultHandler::fieldExist()` looks up the exact field name (section 17).
+- Since 5.1.0, `Inspector::getPrimaryKey()` gives the key columns in the order the key declares them (section 18).
 
 ## 1. Update your test base classes
 
@@ -269,3 +270,9 @@ It always returned an iterator, empty when the relation has no field or does not
 - A value that cannot be a name (an array, an object that is not `Stringable`) gives `false` instead of a `TypeError`.
 
 A field whose name holds a double quote (`a"b`) can now be read by its name. Code that worked around it by giving the quote doubled (`getFieldType('a""b')`) must give the name as the result reports it.
+
+## 18. `Inspector::getPrimaryKey()` gives the key columns in their declared order
+
+Since 5.1.0, the columns come in the order the primary key declares them, which is also the order of the key's index. They came in reverse column order: for `primary key (with_complex_pk_id, another_id)` on columns declared in that order, it gave `['another_id', 'with_complex_pk_id']` and now gives `['with_complex_pk_id', 'another_id']`. Columns the key `INCLUDE`s are still left out.
+
+Code relying on the old order, such as code generated from it or tests comparing it, must follow the new one. Code using the list as a set of names, or as keys to look values up, is not affected.

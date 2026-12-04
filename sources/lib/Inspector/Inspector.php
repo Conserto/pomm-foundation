@@ -185,7 +185,8 @@ class Inspector extends Client
     }
 
     /**
-     * Get relation's primary key if any.
+     * Get relation's primary key columns, in the order the key declares them (not their column order); an empty
+     * array when the relation has no primary key. Columns the key INCLUDEs are not part of it.
      *
      * @throws FoundationException
      *
@@ -194,35 +195,26 @@ class Inspector extends Client
     public function getPrimaryKey(int $tableOid): array
     {
         $sql = <<<SQL
-            with
-                pk_field as (
-                    select
-                        att.attname as field
-                    from
-                        pg_catalog.pg_attribute att
-                            join pg_catalog.pg_index ind on
-                                att.attrelid = ind.indrelid and att.attnum = any((ind.indkey::int2[])[0:ind.indnkeyatts - 1])
-                    where
-                        :condition
-                    order by att.attnum asc
-            )
-            select array_agg(field) as fields from pk_field
+            select
+                array_agg(att.attname order by pk_key.position) as fields
+            from
+                pg_catalog.pg_index ind
+                    cross join lateral unnest((ind.indkey::int2[])[0:ind.indnkeyatts - 1])
+                        with ordinality as pk_key(attnum, position)
+                    join pg_catalog.pg_attribute att on
+                        att.attrelid = ind.indrelid and att.attnum = pk_key.attnum
+            where
+                :condition
             SQL;
         $condition =
             Where::create('ind.indrelid = $*', [$tableOid])
             ->andWhere('ind.indisprimary');
 
         // Row shape given by the SQL above, which PHPStan cannot read.
-        /** @var array{fields: list<string|null>|null}|null $pk */
+        /** @var array{fields: list<string>|null}|null $pk */
         $pk = $this->executeSql($sql, $condition)->current();
-        $fields = $pk['fields'] ?? null;
 
-        if ($fields === null || ($fields[0] ?? null) === null) {
-            return [];
-        }
-
-        /** @var list<string> $fields a primary key has no null attribute name */
-        return array_reverse($fields);
+        return $pk['fields'] ?? [];
     }
 
     /**

@@ -1,7 +1,8 @@
-== VERSION 5.0.1
+== VERSION 5.1.0
 
  * Fix the transaction status after a query error: it stayed PGSQL_TRANSACTION_ACTIVE until the next query, not INERROR or IDLE
  * An empty query, or a COPY to or from the client (not supported), raises an SqlException saying so, not one with no message
+ * BC BREAK - Inspector::getPrimaryKey() gives the key columns in the order the key declares them, not in reverse column order. See UPGRADE-5.0.md
 
 == VERSION 5.0.0
 
