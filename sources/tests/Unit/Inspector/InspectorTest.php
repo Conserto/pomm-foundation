@@ -266,7 +266,7 @@ final class InspectorTest extends FoundationSessionTestCase
     }
 
     /**
-     * The type name qualified by its schema and its category; null for an unknown type.
+     * The type name as getTableFieldInformation() reports it, and its category; null for an unknown type.
      *
      * @throws FoundationException from getInspector() / getTypeInformation() / getTypeCategory()
      */
@@ -276,7 +276,7 @@ final class InspectorTest extends FoundationSessionTestCase
         $someone = $inspector->getTypeInformation('someone', 'inspector_test');
         self::assertNotNull($someone);
 
-        self::assertSame(['name' => 'pg_catalog.int4', 'category' => 'N'], $inspector->getTypeCategory(23));
+        self::assertSame(['name' => 'int4', 'category' => 'N'], $inspector->getTypeCategory(23));
         self::assertSame(
             ['name' => 'inspector_test.someone', 'category' => 'C'],
             $inspector->getTypeCategory($someone['oid'])
@@ -285,7 +285,8 @@ final class InspectorTest extends FoundationSessionTestCase
     }
 
     /**
-     * The fields of a composite type in order, a dropped field left out, a field added last.
+     * The fields of a composite type, as documented: in order, a dropped field left out, a field added last.
+     * PostgreSQL happens to give them so without an order by: the test checks the result, not a plan.
      *
      * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
      */
@@ -315,6 +316,38 @@ final class InspectorTest extends FoundationSessionTestCase
             ],
             iterator_to_array($inspector->getCompositeInformation($someone['oid']), false)
         );
+    }
+
+    /**
+     * Without schema, the type the search_path finds, whatever the order PostgreSQL stores the types in.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testGetTypeInformationWithoutSchema(): void
+    {
+        $connection = $this->getSession()->getConnection();
+        // inspector_test.zz_status has the lower oid, and comes first in pg_type's index (its schema is the older): the
+        // search_path, which finds inspector_test_other.zz_status, must win. The other schema is the test's own,
+        // dropped first in case an interrupted run left it behind.
+        $connection->executeAnonymousQuery(
+            'create type inspector_test.zz_status as (a int4); create type inspector_test.text as (a int4); '
+            . 'drop schema if exists inspector_test_other cascade; create schema inspector_test_other; '
+            . 'create type inspector_test_other.zz_status as (a int4)'
+        );
+
+        try {
+            $connection->executeAnonymousQuery('set search_path = inspector_test_other, inspector_test');
+            $inspector = $this->getInspector();
+            $text = $inspector->getTypeInformation('text');
+            self::assertNotNull($text);
+            self::assertSame(25, $text['oid'], 'pg_catalog.text, searched first');
+
+            $status = $inspector->getTypeInformation('zz_status');
+            self::assertNotNull($status);
+            self::assertSame($inspector->getTypeInformation('zz_status', 'inspector_test_other'), $status);
+        } finally {
+            $connection->executeAnonymousQuery('reset search_path; drop schema if exists inspector_test_other cascade');
+        }
     }
 
     /**
