@@ -30,6 +30,10 @@ use PommProject\Foundation\Session\Session;
  */
 class PgTimestamp implements ConverterInterface
 {
+    /**
+     * Its 'P' drops the seconds of a UTC offset ('+00:09:21' gives '+00:09'): toPg() and toPgStandardFormat() write
+     * them, use these to send a DateTime to PostgreSQL.
+     */
     final public const string TS_FORMAT = 'Y-m-d H:i:s.uP';
 
     /**
@@ -69,7 +73,7 @@ class PgTimestamp implements ConverterInterface
 
         return $text !== null
             ? sprintf("%s %s", PgTypeName::quote($type), $session->getConnection()->escapeLiteral($text))
-            : sprintf("%s '%s'", PgTypeName::quote($type), $this->checkData($data)->format(self::TS_FORMAT));
+            : sprintf("%s '%s'", PgTypeName::quote($type), $this->format($this->checkData($data)));
     }
 
     /**
@@ -80,7 +84,7 @@ class PgTimestamp implements ConverterInterface
     {
         return
             $data !== null
-            ? $this->passedAsText($data, $type) ?? $this->checkData($data)->format(self::TS_FORMAT)
+            ? $this->passedAsText($data, $type) ?? $this->format($this->checkData($data))
             : null;
     }
 
@@ -114,6 +118,17 @@ class PgTimestamp implements ConverterInterface
         }
 
         return $data;
+    }
+
+    /**
+     * Format with TS_FORMAT, whose 'P' drops the seconds of the UTC offset: they are appended when the offset has
+     * some, as a local mean time ('+00:09:21' in Europe/Paris until 1911), else PostgreSQL would store another instant.
+     */
+    private function format(\DateTimeInterface $date): string
+    {
+        $offsetSeconds = abs($date->getOffset()) % 60;
+
+        return $date->format(self::TS_FORMAT) . ($offsetSeconds === 0 ? '' : sprintf(':%02d', $offsetSeconds));
     }
 
     /**
