@@ -289,7 +289,8 @@ class Inspector extends Client
     }
 
     /**
-     * Return the Oid of the given type name. It Additionally returns the type category.
+     * Return the Oid of the given type name. It Additionally returns the type category. Without schema, among types
+     * of that name, the one the search_path finds, else the one with the lowest oid.
      *
      * @throws FoundationException
      *
@@ -306,10 +307,11 @@ class Inspector extends Client
                 pg_catalog.pg_type t :join
             where
                 :condition
+            order by pg_catalog.pg_type_is_visible(t.oid) desc nulls last, t.oid
             SQL;
 
         if ($typeSchema !== null) {
-            $sql = strtr($sql, [':join' => 'join pg_namespace n on n.oid = t.typnamespace']);
+            $sql = strtr($sql, [':join' => 'join pg_catalog.pg_namespace n on n.oid = t.typnamespace']);
             $condition->andWhere('n.nspname = $*', [$typeSchema]);
         } else {
             $sql = strtr($sql, [':join' => '']);
@@ -323,7 +325,8 @@ class Inspector extends Client
     }
 
     /**
-     * Get type category.
+     * Get type category: the type name, as getTableFieldInformation() reports it (int4, inspector_test.someone, its
+     * parts unquoted), and its typcategory (N).
      *
      * @throws FoundationException
      *
@@ -334,13 +337,13 @@ class Inspector extends Client
         $sql = <<<SQL
             select
                 case
-                    when n is null then t.type_name
-                    else n.nspname||'.'||t.type_name
+                    when n.nspname = 'pg_catalog' then t.typname
+                    else format('%s.%s', n.nspname, t.typname)
                 end as "name",
                 t.typcategory as "category"
             from
                 pg_catalog.pg_type t
-                    left join pg_namespace n on n.oid = t.typnamespace
+                    join pg_catalog.pg_namespace n on n.oid = t.typnamespace
             where
                 :condition
             SQL;
@@ -364,13 +367,14 @@ class Inspector extends Client
             with
                 enum_value as (
                     select
-                        e.enumlabel as "label"
+                        e.enumlabel as "label",
+                        e.enumsortorder as "position"
                     from
                         pg_catalog.pg_enum e
                     where
                         :condition
                 )
-            select array_agg(label) as labels from enum_value
+            select array_agg(label order by position) as labels from enum_value
             SQL;
 
         // Row shape given by the SQL above, which PHPStan cannot read.
@@ -383,7 +387,7 @@ class Inspector extends Client
     }
 
     /**
-     * Return the structure of a composite row.
+     * Return the structure of a composite row, its fields in order, a dropped field left out.
      *
      * @throws FoundationException
      *
@@ -396,12 +400,14 @@ class Inspector extends Client
                 a.attname as "name",
                 t.typname as "type"
             from
-                pg_type orig
+                pg_catalog.pg_type orig
                     join pg_catalog.pg_class c      on orig.typrelid = c.oid
                     join pg_catalog.pg_attribute a  on a.attrelid = c.oid and a.attnum > 0
+                                                       and not a.attisdropped
                     join pg_catalog.pg_type t       on t.oid = a.atttypid
             where
                 :condition
+            order by a.attnum
             SQL;
 
         // Row shape given by the SQL above, which PHPStan cannot read.

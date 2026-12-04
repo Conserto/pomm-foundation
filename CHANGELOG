@@ -1,7 +1,10 @@
-== VERSION 5.0.1
+== VERSION 5.1.0
 
  * Fix the transaction status after a query error: it stayed PGSQL_TRANSACTION_ACTIVE until the next query, not INERROR or IDLE
  * An empty query, or a COPY to or from the client (not supported), raises an SqlException saying so, not one with no message
+ * Fix Inspector::getTypeCategory(), which failed on every call: it gives the type name as getTableFieldInformation() (int4, schema.type)
+ * Inspector::getTypeEnumValues() gives the labels in their declared order, and getCompositeInformation() the fields in order
+ * Inspector::getTypeInformation() without schema gives the type the search_path finds, not any type of that name
 
 == VERSION 5.0.0
 
