@@ -355,7 +355,8 @@ class Inspector extends Client
     }
 
     /**
-     * Return all possible values from an enumerated type in its natural order.
+     * Return all possible values from an enumerated type in its natural order: an empty array for an enum without
+     * label, null if the oid is no enum or no type. A domain over an enum is not resolved to it: it gives null.
      *
      * @throws FoundationException
      *
@@ -364,23 +365,23 @@ class Inspector extends Client
     public function getTypeEnumValues(int $oid): ?array
     {
         $sql = <<<SQL
-            with
-                enum_value as (
-                    select
-                        e.enumlabel as "label",
-                        e.enumsortorder as "position"
-                    from
-                        pg_catalog.pg_enum e
-                    where
-                        :condition
-                )
-            select array_agg(label order by position) as labels from enum_value
+            select
+                coalesce(
+                    array_agg(e.enumlabel order by e.enumsortorder) filter (where e.oid is not null),
+                    '{}'
+                ) as labels
+            from
+                pg_catalog.pg_type t
+                    left join pg_catalog.pg_enum e on e.enumtypid = t.oid
+            where
+                :condition
+            group by t.oid
             SQL;
 
         // Row shape given by the SQL above, which PHPStan cannot read.
-        /** @var array{labels: list<string>|null}|null $result */
+        /** @var array{labels: list<string>}|null $result */
         $result = $this
-            ->executeSql($sql, Where::create('e.enumtypid = $*', [$oid]))
+            ->executeSql($sql, Where::create("t.oid = $* and t.typtype = 'e'", [$oid]))
             ->current();
 
         return $result['labels'] ?? null;
