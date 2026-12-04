@@ -273,4 +273,4 @@ A field whose name holds a double quote (`a"b`) can now be read by its name. Cod
 
 ## 18. `Inspector::getTypeEnumValues()` returns an empty array for an enum without label
 
-Since 5.1.0, an enum created without label (`create type e as enum ()`) gives `[]`, not `null`: `null` now only means the oid is no enum or no type. Code using `null` to detect an empty enum must test `=== []`.
+Since 5.1.0, an enum created without label (`create type e as enum ()`) gives `[]`, not `null`: `null` now only means the oid is no type, or a type that is neither an enum nor a domain over one. Code using `null` to detect an empty enum must test `=== []`.
