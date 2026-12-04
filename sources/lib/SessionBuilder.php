@@ -149,6 +149,7 @@ class SessionBuilder extends VanillaSessionBuilder
                     'timestamp', 'pg_catalog.timestamp',
                     'date', 'pg_catalog.date',
                     'time', 'pg_catalog.time',
+                    'timetz', 'pg_catalog.timetz',
                     'timestamptz', 'pg_catalog.timestamptz',
                 ],
                 false
