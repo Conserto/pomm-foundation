@@ -335,12 +335,24 @@ class SqlException extends FoundationException
                 "\nSQL error state '%s' [%s]\n====\n%s\n====\n«%s».",
                 $this->getSQLErrorState(),
                 $this->getSQLErrorSeverity(),
-                $this->getSqlErrorMessage(),
+                $this->getSqlErrorMessage() ?: $this->getStatusMessage(),
                 $sql
             ),
             $code,
             $e
         );
+    }
+
+    /** For a result the server sent no error with: what its status means. */
+    private function getStatusMessage(): string
+    {
+        return match (pg_result_status($this->result)) {
+            \PGSQL_EMPTY_QUERY => 'The query is empty: it holds no SQL statement.',
+            \PGSQL_COPY_IN, \PGSQL_COPY_OUT => 'COPY to or from the client is not supported: the connection is'
+                . ' left in COPY, Foundation cannot use it anymore.',
+            // PGSQL_STATUS_STRING would give the command tag, not the status name.
+            default => sprintf('Unexpected result status %d.', pg_result_status($this->result)),
+        };
     }
 
     /**

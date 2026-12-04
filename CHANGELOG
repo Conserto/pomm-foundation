@@ -1,3 +1,8 @@
+== VERSION 5.0.1
+
+ * Fix the transaction status after a query error: it stayed PGSQL_TRANSACTION_ACTIVE until the next query, not INERROR or IDLE
+ * An empty query, or a COPY to or from the client (not supported), raises an SqlException saying so, not one with no message
+
 == VERSION 5.0.0
 
  * BC BREAK - PHPUnit 13 replaces atoum: use VanillaSessionTestCase / FoundationSessionTestCase. See UPGRADE-5.0.md

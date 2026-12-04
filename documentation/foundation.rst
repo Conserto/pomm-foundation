@@ -302,6 +302,8 @@ Session
 
 A *session* closes its *connection* when it is destroyed: keep a reference to the *session* as long as its *connection* is in use. If only the *connection* is kept, destroying the *session* closes it if it is open: the next query raises ``Connection has been closed``, and a transaction in progress is lost.
 
+A query raises an ``SqlException`` when it is empty (no statement, only comments) or when it is a ``COPY`` to or from the client (``TO STDOUT``, ``FROM STDIN``). Such a ``COPY`` is not supported: the *connection* is left in ``COPY``, Foundation cannot use it anymore.
+
 Some *clients* may use *clients* from different types using their respective *poolers*. For example, the ``PreparedQueryManager`` *client* uses the `query manager pooler`_ and then the `converter pooler`_.
 
 There are several ways to access *clients* and *poolers* using the *session*:

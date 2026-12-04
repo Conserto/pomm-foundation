@@ -12,6 +12,7 @@
 namespace PommProject\Foundation\Session;
 
 use PgSql\Connection as PgSqlConnection;
+use PgSql\Result;
 use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Exception\SqlException;
@@ -199,10 +200,10 @@ class Connection
             }
 
             // pg_query() would drop them too, with a notice a strict error handler turns into an exception.
-            while (($result = pg_get_result($handler)) !== false) {
-                if (in_array(pg_result_status($result), [\PGSQL_COPY_IN, \PGSQL_COPY_OUT], true)) {
-                    return;
-                }
+            $results = $this->readResults($handler);
+
+            if ($results !== [] && !$this->endsStatement($results[array_key_last($results)])) {
+                return;
             }
 
             $this->resetPersistentConnection($handler);
@@ -236,6 +237,41 @@ class Connection
         while (pg_get_notify($handler) !== false) {
             // Dropped: received for the earlier session.
         }
+    }
+
+    /**
+     * Read every result left: libpq frees the connection, and reports the transaction status, only once they are all
+     * read. Stops at a result that does not end a statement, the last one then: a COPY to or from the client, which
+     * pg_get_result() would return again forever. Foundation does not support it: the connection is left in COPY.
+     *
+     * @return list<Result>
+     */
+    private function readResults(PgSqlConnection $handler): array
+    {
+        $results = [];
+
+        while (($result = pg_get_result($handler)) !== false) {
+            $results[] = $result;
+
+            if (!$this->endsStatement($result)) {
+                break;
+            }
+        }
+
+        return $results;
+    }
+
+    /** A COPY does not (COPY_IN, COPY_OUT, and COPY_BOTH that PHP has no constant for), nor any status to come. */
+    private function endsStatement(Result $result): bool
+    {
+        return in_array(pg_result_status($result), [
+            \PGSQL_COMMAND_OK,
+            \PGSQL_TUPLES_OK,
+            \PGSQL_EMPTY_QUERY,
+            \PGSQL_BAD_RESPONSE,
+            \PGSQL_NONFATAL_ERROR,
+            \PGSQL_FATAL_ERROR,
+        ], true);
     }
 
     /**
@@ -374,9 +410,12 @@ class Connection
     {
         $results = [];
 
-        while ($result = pg_get_result($this->getHandler())) {
+        // All read before any error is raised: else the connection stays busy, its transaction status
+        // PGSQL_TRANSACTION_ACTIVE, until the next query.
+        foreach ($this->readResults($this->getHandler()) as $result) {
             $status = pg_result_status($result);
 
+            // An empty query or a COPY too: SqlException tells them apart.
             if ($status !== \PGSQL_COMMAND_OK && $status !== \PGSQL_TUPLES_OK) {
                 throw new SqlException($result, $sql ?? '');
             }

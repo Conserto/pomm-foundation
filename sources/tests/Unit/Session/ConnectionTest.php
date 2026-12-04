@@ -121,6 +121,115 @@ final class ConnectionTest extends TestCase
     }
 
     /**
+     * The results left after an error are read: the transaction status is the transaction's, not
+     * PGSQL_TRANSACTION_ACTIVE until the next query.
+     *
+     * @throws ConnectionException from getConnection()
+     * @throws FoundationException|SqlException from begin / rollback.
+     */
+    #[TestWith(['select 1/0'], 'single query')]
+    #[TestWith(['select 1; select 1/0; select 2'], 'error in a multiple query')]
+    public function testTransactionStatusAfterAnonymousQueryError(string $sql): void
+    {
+        $connection = $this->getConnection();
+
+        $this->assertDivisionByZero(static fn (): mixed => $connection->executeAnonymousQuery($sql));
+        self::assertSame(\PGSQL_TRANSACTION_IDLE, $connection->getTransactionStatus());
+
+        $connection->executeAnonymousQuery('begin');
+        $this->assertDivisionByZero(static fn (): mixed => $connection->executeAnonymousQuery($sql));
+        self::assertSame(\PGSQL_TRANSACTION_INERROR, $connection->getTransactionStatus());
+
+        $connection->executeAnonymousQuery('rollback');
+        self::assertSame(\PGSQL_TRANSACTION_IDLE, $connection->getTransactionStatus());
+    }
+
+    /**
+     * @param \Closure(Connection, string, array<int, mixed>): ResultHandler $send
+     * @throws ConnectionException from getConnection()
+     * @throws FoundationException|SqlException from begin / rollback.
+     */
+    #[DataProvider('parameterizedQuerySenders')]
+    public function testTransactionStatusAfterParameterizedQueryError(\Closure $send): void
+    {
+        $connection = $this->getConnection();
+
+        $this->assertDivisionByZero(static fn (): mixed => $send($connection, 'select $1::int4 / 0', [1]));
+        self::assertSame(\PGSQL_TRANSACTION_IDLE, $connection->getTransactionStatus());
+
+        // Another query: sendPrepared() names the statement after its SQL, which cannot be prepared twice.
+        $connection->executeAnonymousQuery('begin');
+        $this->assertDivisionByZero(static fn (): mixed => $send($connection, 'select $1::int8 / 0', [1]));
+        self::assertSame(\PGSQL_TRANSACTION_INERROR, $connection->getTransactionStatus());
+
+        $connection->executeAnonymousQuery('rollback');
+        self::assertSame(\PGSQL_TRANSACTION_IDLE, $connection->getTransactionStatus());
+    }
+
+    /**
+     * An empty query is no error for PostgreSQL, but a mistake of the caller: it raises an SqlException that says so.
+     *
+     * @throws ConnectionException from getConnection()
+     * @throws FoundationException|SqlException from the query that follows.
+     */
+    #[TestWith([''], 'empty string')]
+    #[TestWith(["-- nothing\n  "], 'comment only')]
+    public function testEmptyQuery(string $sql): void
+    {
+        $connection = $this->getConnection();
+
+        foreach ([
+            static fn (): mixed => $connection->executeAnonymousQuery($sql),
+            static fn (): mixed => $connection->sendQueryWithParameters($sql),
+        ] as $query) {
+            $this->assertSqlException($query, '', 'The query is empty');
+            self::assertSame(\PGSQL_TRANSACTION_IDLE, $connection->getTransactionStatus());
+        }
+
+        self::assertInstanceOf(ResultHandler::class, $connection->executeAnonymousQuery('select 1'));
+    }
+
+    /**
+     * A COPY to the client is not supported: reading stops at it instead of getting it again forever.
+     *
+     * @throws ConnectionException from getConnection()
+     * @throws FoundationException propagated from Connection's constructor
+     */
+    public function testCopyToClient(): void
+    {
+        $connection = $this->getConnection();
+
+        $this->assertSqlException(
+            static fn (): mixed => $connection->executeAnonymousQuery('select 1; copy (select 1) to stdout'),
+            '',
+            'COPY to or from the client is not supported'
+        );
+
+        // Ended here: closing a connection left in COPY would wait forever (PHP reads its results first).
+        $handler = new \ReflectionMethod($connection, 'getHandler')->invoke($connection);
+        self::assertInstanceOf(\PgSql\Connection::class, $handler);
+        self::assertTrue(pg_end_copy($handler));
+        self::assertFalse(pg_get_result($handler));
+        self::assertSame(\PGSQL_TRANSACTION_IDLE, $connection->getTransactionStatus());
+    }
+
+    private function assertDivisionByZero(\Closure $query): void
+    {
+        $this->assertSqlException($query, SqlException::DIVISION_BY_ZERO);
+    }
+
+    private function assertSqlException(\Closure $query, string $state, string $message = ''): void
+    {
+        try {
+            $query();
+            self::fail('Expected SqlException was not thrown.');
+        } catch (SqlException $e) {
+            self::assertSame($state, $e->getSQLErrorState());
+            self::assertStringContainsString($message, $e->getMessage());
+        }
+    }
+
+    /**
      * Every SqlException accessor, on a real server error (the file declares strict_types).
      *
      * @throws ConnectionException from getConnection()
