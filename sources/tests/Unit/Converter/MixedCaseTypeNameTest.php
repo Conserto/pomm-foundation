@@ -142,7 +142,7 @@ final class MixedCaseTypeNameTest extends BaseConverterTestCase
         $session = $this->session;
         $converter = new PgString();
 
-        self::assertSame("public.\"MixedLabel\" 'x'", $converter->toPg('x', 'public.MixedLabel', $session));
+        self::assertSame("\"public\".\"MixedLabel\" 'x'", $converter->toPg('x', 'public.MixedLabel', $session));
         self::assertSame('x', $this->select($converter->toPg('x', 'public.MixedLabel', $session), $session));
         self::assertNull($this->select($converter->toPg(null, 'MixedLabel', $session), $session));
     }

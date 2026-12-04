@@ -414,7 +414,7 @@ Array types are handled by ``PgArray``:
 
 Even though the converters coming with Foundation cover a broad range of PostgreSQL’s types, it is possible to write custom converters as long as they implement ``ConverterInterface``. Be aware that the format of the data coming from Postgres may be configuration dependent (dates, money, number etc.). Default converters fit the default configuration set in the `Session builder`_.
 
-A custom converter for a composite type can use ``CompositeLiteral``: ``parse()`` reads a composite literal into its fields (a string each, ``null`` for SQL NULL) and ``write()`` writes fields already in PostgreSQL's text format, quoted and escaped so that PostgreSQL reads them back. ``PgTypeName::quote()`` quotes a type name mixing upper and lower case (``MyType`` gives ``"MyType"``), for ``NULL::type`` or ``ROW(…)::type``: it does not escape, give it type names from the code.
+A custom converter for a composite type can use ``CompositeLiteral``: ``parse()`` reads a composite literal into its fields (a string each, ``null`` for SQL NULL) and ``write()`` writes fields already in PostgreSQL's text format, quoted and escaped so that PostgreSQL reads them back. ``PgTypeName::quote()`` quotes a type name as PostgreSQL reports it, for ``NULL::type`` or ``ROW(…)::type``: every part of a name qualified by its schema (``public.ORDER`` gives ``"public"."ORDER"``, ``user.account`` gives ``"user"."account"``); without schema, a name mixing upper and lower case (``MyType`` gives ``"MyType"``) or that PostgreSQL cannot read unquoted (``my-enum`` gives ``"my-enum"``). It does not escape: give it type names from the code.
 
 
 Inspector pooler

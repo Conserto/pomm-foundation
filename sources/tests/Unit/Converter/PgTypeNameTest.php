@@ -21,40 +21,77 @@ use PommProject\Foundation\Converter\PgTypeName;
 #[CoversClass(PgTypeName::class)]
 final class PgTypeNameTest extends TestCase
 {
-    /** Names written unchanged: no part mixes upper and lower case. */
+    /** Names written unchanged: PostgreSQL reads them as they are, or folds them as before, or they are not recognised. */
     #[TestWith(['int4'])]
-    #[TestWith(['pg_catalog.int4'])]
-    #[TestWith(['my_schema.my_type'])]
+    #[TestWith(['_int4'])]
     #[TestWith(['TEXT'])]
-    #[TestWith(['PG_CATALOG.INT4'])]
     #[TestWith(['timestamp with time zone'])]
     #[TestWith(['varchar(255)'])]
     #[TestWith(['numeric(10,2)'])]
+    #[TestWith(['pg_catalog.numeric(10,2)'])]
     #[TestWith(['"Status"'])]
     #[TestWith(['"My""Type"'])]
-    #[TestWith(['public."Status"'])]
+    #[TestWith(['"public"."Status"'])]
+    #[TestWith(['"public"."my.type"'])]
     #[TestWith(['été'])]
     #[TestWith(['ÉTAT'])]
     #[TestWith(['order'])]
+    #[TestWith(['int'])]
     #[TestWith(["Status\n"])]
     #[TestWith(['int4[][]'])]
     #[TestWith(['"Status"[]'])]
     #[TestWith(['Status['])]
+    #[TestWith(['public.my type'])]
+    #[TestWith(['public.my"type'])]
+    #[TestWith(['a.b.c'])]
+    #[TestWith(['public.'])]
+    #[TestWith(['int4::text'])]
+    #[TestWith(['text;'])]
+    #[TestWith(["it's"])]
+    #[TestWith(["a\0b"])]
+    #[TestWith(["public.a\tb"])]
+    #[TestWith([''])]
     public function testKeepsNames(string $type): void
     {
         self::assertSame($type, PgTypeName::quote($type));
     }
 
-    /** A part mixing upper and lower case letters is quoted. */
+    /** Without schema, a name mixing upper and lower case letters is quoted. */
     #[TestWith(['Status', '"Status"'])]
-    #[TestWith(['public.Status', 'public."Status"'])]
-    #[TestWith(['MySchema.status', '"MySchema".status'])]
-    #[TestWith(['MySchema.Status', '"MySchema"."Status"'])]
-    #[TestWith(['"MySchema".Status', '"MySchema"."Status"'])]
     #[TestWith(['Catégorie', '"Catégorie"'])]
+    #[TestWith(['éTAT', '"éTAT"'])]
     #[TestWith(['Status[]', '"Status"[]'])]
-    #[TestWith(['public.Status[][]', 'public."Status"[][]'])]
     public function testQuotesMixedCaseNames(string $type, string $expected): void
+    {
+        self::assertSame($expected, PgTypeName::quote($type));
+    }
+
+    /** In a qualified name, every part is quoted: the name is taken as PostgreSQL reports it. */
+    #[TestWith(['pg_catalog.int4', '"pg_catalog"."int4"'])]
+    #[TestWith(['my_schema.my_type', '"my_schema"."my_type"'])]
+    #[TestWith(['user.account', '"user"."account"'])]
+    #[TestWith(['public.order[]', '"public"."order"[]'])]
+    #[TestWith(['public.Status', '"public"."Status"'])]
+    #[TestWith(['MySchema.Status[][]', '"MySchema"."Status"[][]'])]
+    #[TestWith(['"MySchema".Status', '"MySchema"."Status"'])]
+    #[TestWith(['public.été', '"public"."été"'])]
+    #[TestWith(['public.ORDER', '"public"."ORDER"'])]
+    #[TestWith(['MYSCHEMA.status', '"MYSCHEMA"."status"'])]
+    #[TestWith(['PG_CATALOG.INT4', '"PG_CATALOG"."INT4"'])]
+    #[TestWith(['PUBLIC.ÉTAT', '"PUBLIC"."ÉTAT"'])]
+    #[TestWith(['PUBLIC.MY-TABLE', '"PUBLIC"."MY-TABLE"'])]
+    #[TestWith(['PUBLIC.$TYPE', '"PUBLIC"."$TYPE"'])]
+    public function testQuotesLowerCaseQualifiedParts(string $type, string $expected): void
+    {
+        self::assertSame($expected, PgTypeName::quote($type));
+    }
+
+    /** A part PostgreSQL cannot read unquoted is quoted: a character outside an identifier, a leading digit or '$'. */
+    #[TestWith(['my-enum', '"my-enum"'])]
+    #[TestWith(['MY-ENUM', '"MY-ENUM"'])]
+    #[TestWith(['1type', '"1type"'])]
+    #[TestWith(['public.my-table[]', '"public"."my-table"[]'])]
+    public function testQuotesOtherCharacters(string $type, string $expected): void
     {
         self::assertSame($expected, PgTypeName::quote($type));
     }
