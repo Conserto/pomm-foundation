@@ -1,7 +1,9 @@
-== VERSION 5.0.1
+== VERSION 5.1.0
 
  * Fix the transaction status after a query error: it stayed PGSQL_TRANSACTION_ACTIVE until the next query, not INERROR or IDLE
  * An empty query, or a COPY to or from the client (not supported), raises an SqlException saying so, not one with no message
+ * BC BREAK - Quote every part of a qualified type name, as the Inspector reports it ("public"."ORDER"), and a name like my-enum. See UPGRADE-5.0.md
+ * BC BREAK - Quote a type name holding an ASCII upper case letter and a non-ASCII character (éTAT, ÉTAT, Nº). See UPGRADE-5.0.md
 
 == VERSION 5.0.0
 
