@@ -132,9 +132,24 @@ final class InspectorTest extends FoundationSessionTestCase
             $inspector->getPrimaryKey($this->getTableOid('with_simple_pk'))
         );
         self::assertSame(
-            ['another_id', 'with_complex_pk_id'],
+            ['with_complex_pk_id', 'another_id'],
             $inspector->getPrimaryKey($this->getTableOid('with_complex_pk'))
         );
+    }
+
+    /**
+     * The key columns come in the order the primary key declares them, neither in column order (a, b, c) nor in its
+     * reverse (c, b, a).
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testGetPrimaryKeyInDeclaredOrder(): void
+    {
+        $this->getSession()->getConnection()->executeAnonymousQuery(
+            'create table inspector_test.with_ordered_pk (a int4, b int4, c int4, primary key (b, a, c))'
+        );
+
+        self::assertSame(['b', 'a', 'c'], $this->getInspector()->getPrimaryKey($this->getTableOid('with_ordered_pk')));
     }
 
     /**
@@ -175,7 +190,7 @@ final class InspectorTest extends FoundationSessionTestCase
                 $inspector->getPrimaryKey($this->getTableOid('with_simple_pk'))
             );
             self::assertSame(
-                ['another_id_renamed', 'with_complex_pk_id'],
+                ['with_complex_pk_id', 'another_id_renamed'],
                 $inspector->getPrimaryKey($this->getTableOid('with_complex_pk'))
             );
         } finally {
