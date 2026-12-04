@@ -91,6 +91,47 @@ final class PgTimestampTest extends BaseConverterTestCase
     }
 
     /**
+     * A time with time zone is written as a timestamp, whose date PostgreSQL ignores, as a literal, a parameter or in
+     * an array, and read as a DateTime of that time and offset.
+     *
+     * @throws FoundationException
+     */
+    public function testTimeWithTimeZone(): void
+    {
+        $session = $this->buildSession();
+
+        $written = new \DateTimeImmutable('2024-01-02 03:04:05.123+02:00');
+        $time = $this->sendToPostgres($written, 'timetz', $session);
+        self::assertInstanceOf(\DateTime::class, $time);
+        self::assertSame('03:04:05.123000+02:00', $time->format('H:i:s.uP'));
+
+        $qualified = $this->sendToPostgres($written, 'pg_catalog.timetz', $session);
+        self::assertInstanceOf(\DateTime::class, $qualified);
+        self::assertSame('03:04:05.123000+02:00', $qualified->format('H:i:s.uP'));
+
+        $times = $this->sendToPostgres([$written, null], 'timetz[]', $session);
+        self::assertIsArray($times);
+        self::assertInstanceOf(\DateTime::class, $times[0]);
+        self::assertSame('03:04:05.123000+02:00', $times[0]->format('H:i:s.uP'));
+        self::assertNull($times[1]);
+
+        $literal = new PgTimestamp()->toPg($written, 'timetz', $session);
+        self::assertSame("timetz '2024-01-02 03:04:05.123000+02:00'", $literal);
+        $read = $session->getQueryManager()->query(sprintf('select %s::text as t', $literal))->current();
+        self::assertSame(['t' => '03:04:05.123+02'], $read);
+
+        $result = $session->getQueryManager()
+            ->query("select '23:59:59-05'::timetz as one, null::timetz as none, array['00:00:01+00']::timetz[] as many")
+            ->current();
+        self::assertInstanceOf(\DateTime::class, $result['one']);
+        self::assertSame('23:59:59-05:00', $result['one']->format('H:i:sP'));
+        self::assertNull($result['none']);
+        self::assertIsArray($result['many']);
+        self::assertInstanceOf(\DateTime::class, $result['many'][0]);
+        self::assertSame('00:00:01+00:00', $result['many'][0]->format('H:i:sP'));
+    }
+
+    /**
      * 'infinity' has no DateTime equivalent: a ConverterException instead of PHP's DateMalformedStringException.
      *
      * @throws FoundationException
