@@ -323,7 +323,7 @@ class Inspector extends Client
     }
 
     /**
-     * Get type category.
+     * Get type category: the type name qualified by its schema (pg_catalog.int4), and its typcategory (N).
      *
      * @throws FoundationException
      *
@@ -334,13 +334,13 @@ class Inspector extends Client
         $sql = <<<SQL
             select
                 case
-                    when n is null then t.type_name
-                    else n.nspname||'.'||t.type_name
+                    when n.oid is null then t.typname
+                    else n.nspname||'.'||t.typname
                 end as "name",
                 t.typcategory as "category"
             from
                 pg_catalog.pg_type t
-                    left join pg_namespace n on n.oid = t.typnamespace
+                    left join pg_catalog.pg_namespace n on n.oid = t.typnamespace
             where
                 :condition
             SQL;
@@ -364,13 +364,14 @@ class Inspector extends Client
             with
                 enum_value as (
                     select
-                        e.enumlabel as "label"
+                        e.enumlabel as "label",
+                        e.enumsortorder as "position"
                     from
                         pg_catalog.pg_enum e
                     where
                         :condition
                 )
-            select array_agg(label) as labels from enum_value
+            select array_agg(label order by position) as labels from enum_value
             SQL;
 
         // Row shape given by the SQL above, which PHPStan cannot read.
@@ -383,7 +384,8 @@ class Inspector extends Client
     }
 
     /**
-     * Return the structure of a composite row.
+     * Return the structure of a composite row, its fields in order (a dropped field has no type: the join leaves it
+     * out).
      *
      * @throws FoundationException
      *
@@ -402,6 +404,7 @@ class Inspector extends Client
                     join pg_catalog.pg_type t       on t.oid = a.atttypid
             where
                 :condition
+            order by a.attnum
             SQL;
 
         // Row shape given by the SQL above, which PHPStan cannot read.

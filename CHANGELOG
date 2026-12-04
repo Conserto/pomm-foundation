@@ -6,6 +6,8 @@
  * BC BREAK - Quote a type name holding an ASCII upper case letter and a non-ASCII character (éTAT, ÉTAT, Nº). See UPGRADE-5.0.md
  * Add a converter for timetz (time with time zone): a timetz field or $*::timetz parameter failed with "No converter registered"
  * PgTimestamp writes the seconds of a UTC offset ('+00:09:21', local mean time): it dropped them and stored a time off by as much
+ * Fix Inspector::getTypeCategory(), which failed on every call (column t.type_name does not exist)
+ * Inspector::getTypeEnumValues() gives the labels in their declared order, and getCompositeInformation() the fields in order
 
 == VERSION 5.0.0
 

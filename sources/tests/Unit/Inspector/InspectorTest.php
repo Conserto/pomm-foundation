@@ -240,7 +240,10 @@ final class InspectorTest extends FoundationSessionTestCase
     }
 
     /**
-     * @throws FoundationException from getInspector() / getTypeInformation() / getTypeEnumValues()
+     * The labels in their declared order, a label added before another included, whatever the order PostgreSQL stores
+     * them in.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
      */
     public function testGetTypeEnumValues(): void
     {
@@ -253,6 +256,65 @@ final class InspectorTest extends FoundationSessionTestCase
             $inspector->getTypeEnumValues($type['oid'])
         );
         self::assertNull($inspector->getTypeEnumValues(1));
+
+        $this->getSession()->getConnection()
+            ->executeAnonymousQuery("alter type inspector_test.sponsor_rating add value 'diamond' before 'platinum'");
+        self::assertSame(
+            ['diamond', 'platinum', 'gold', 'silver', 'bronze', 'aluminium'],
+            $inspector->getTypeEnumValues($type['oid'])
+        );
+    }
+
+    /**
+     * The type name qualified by its schema and its category; null for an unknown type.
+     *
+     * @throws FoundationException from getInspector() / getTypeInformation() / getTypeCategory()
+     */
+    public function testGetTypeCategory(): void
+    {
+        $inspector = $this->getInspector();
+        $someone = $inspector->getTypeInformation('someone', 'inspector_test');
+        self::assertNotNull($someone);
+
+        self::assertSame(['name' => 'pg_catalog.int4', 'category' => 'N'], $inspector->getTypeCategory(23));
+        self::assertSame(
+            ['name' => 'inspector_test.someone', 'category' => 'C'],
+            $inspector->getTypeCategory($someone['oid'])
+        );
+        self::assertNull($inspector->getTypeCategory(1));
+    }
+
+    /**
+     * The fields of a composite type in order, a dropped field left out, a field added last.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testGetCompositeInformation(): void
+    {
+        $inspector = $this->getInspector();
+        $someone = $inspector->getTypeInformation('someone', 'inspector_test');
+        self::assertNotNull($someone);
+
+        self::assertSame(
+            [
+                ['name' => 'first_names', 'type' => '_varchar'],
+                ['name' => 'last_name', 'type' => 'varchar'],
+                ['name' => 'age', 'type' => 'int4'],
+            ],
+            iterator_to_array($inspector->getCompositeInformation($someone['oid']), false)
+        );
+
+        $this->getSession()->getConnection()->executeAnonymousQuery(
+            'alter type inspector_test.someone drop attribute last_name, add attribute nickname text'
+        );
+        self::assertSame(
+            [
+                ['name' => 'first_names', 'type' => '_varchar'],
+                ['name' => 'age', 'type' => 'int4'],
+                ['name' => 'nickname', 'type' => 'text'],
+            ],
+            iterator_to_array($inspector->getCompositeInformation($someone['oid']), false)
+        );
     }
 
     /**
