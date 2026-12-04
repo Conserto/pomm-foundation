@@ -91,6 +91,96 @@ final class PgTimestampTest extends BaseConverterTestCase
     }
 
     /**
+     * The UTC offset is written with its seconds when it has some (PHP's 'P' format drops them), unchanged otherwise,
+     * for a fixed offset or a named time zone at a local mean time; PostgreSQL reads the same instant from the literal
+     * and from the parameter.
+     *
+     * @throws FoundationException
+     */
+    #[TestWith(['2024-01-02 03:04:05.123456+05:30:15', null, '2024-01-02 03:04:05.123456+05:30:15'])]
+    #[TestWith(['2024-01-02 03:04:05.123456-05:30:15', null, '2024-01-02 03:04:05.123456-05:30:15'])]
+    #[TestWith(['2024-01-02 03:04:05.123456-00:00:15', null, '2024-01-02 03:04:05.123456-00:00:15'])]
+    #[TestWith(['1900-01-01 00:00:00', 'Europe/Paris', '1900-01-01 00:00:00.000000+00:09:21'])]
+    #[TestWith(['1800-01-01 00:00:00', 'America/New_York', '1800-01-01 00:00:00.000000-04:56:02'])]
+    #[TestWith(['2024-01-02 03:04:05.123456+05:30', null, '2024-01-02 03:04:05.123456+05:30'])]
+    #[TestWith(['2024-01-02 03:04:05.123456-03:00', null, '2024-01-02 03:04:05.123456-03:00'])]
+    #[TestWith(['2024-01-02 03:04:05.123456Z', null, '2024-01-02 03:04:05.123456+00:00'])]
+    #[TestWith(['2024-07-01 12:00:00', 'Europe/Paris', '2024-07-01 12:00:00.000000+02:00'])]
+    public function testWritesOffsetSeconds(string $input, ?string $zone, string $expected): void
+    {
+        $session = $this->buildSession();
+        $converter = new PgTimestamp();
+        $date = new \DateTimeImmutable($input, $zone === null ? null : new \DateTimeZone($zone));
+
+        self::assertSame($expected, $converter->toPgStandardFormat($date, 'timestamptz', $session));
+        $literal = $converter->toPg($date, 'timestamptz', $session);
+        self::assertSame(sprintf("timestamptz '%s'", $expected), $literal);
+
+        $fromParameter = $this->sendToPostgres($date, 'timestamptz', $session);
+        self::assertInstanceOf(\DateTime::class, $fromParameter);
+        self::assertSame($date->format('U.u'), $fromParameter->format('U.u'));
+
+        $fromLiteral = $session->getQueryManager()->query(sprintf('select %s as v', $literal))->current()['v'] ?? null;
+        self::assertInstanceOf(\DateTime::class, $fromLiteral);
+        self::assertSame($date->format('U.u'), $fromLiteral->format('U.u'));
+    }
+
+    /**
+     * The types without a time zone, also converted by PgTimestamp, accept an offset with seconds and keep the local
+     * date and time.
+     *
+     * @throws FoundationException
+     */
+    #[TestWith(['timestamp', '1900-01-01 12:34:56.5'])]
+    #[TestWith(['date', '1900-01-01'])]
+    #[TestWith(['time', '12:34:56.5'])]
+    public function testWritesOffsetSecondsToLocalTypes(string $type, string $expected): void
+    {
+        $session = $this->buildSession();
+        $converter = new PgTimestamp();
+        $date = new \DateTimeImmutable('1900-01-01 12:34:56.5', new \DateTimeZone('Europe/Paris'));
+
+        $fromParameter = $session->getQueryManager()
+            ->query(sprintf('select $*::%s::text as v', $type), [$date])
+            ->current()['v'] ?? null;
+        self::assertSame($expected, $fromParameter);
+
+        $fromLiteral = $session->getQueryManager()
+            ->query(sprintf('select %s::text as v', $converter->toPg($date, $type, $session)))
+            ->current()['v'] ?? null;
+        self::assertSame($expected, $fromLiteral);
+    }
+
+    /**
+     * A time zone with a local mean time offset ('+00:09:21' in Europe/Paris until 1911): a timestamptz read from
+     * PostgreSQL is written back as the same instant, not 21 seconds off.
+     *
+     * @throws FoundationException
+     */
+    public function testRoundTripsLocalMeanTime(): void
+    {
+        $session = $this->buildSession();
+        $session->getConnection()->executeAnonymousQuery("set time zone 'Europe/Paris'");
+        $converter = new PgTimestamp();
+
+        $date = $session->getQueryManager()
+            ->query("select '1900-01-01 00:00:00'::timestamptz as v")
+            ->current()['v'] ?? null;
+        self::assertInstanceOf(\DateTime::class, $date);
+        self::assertSame(561, $date->getOffset());
+
+        $fromParameter = $session->getQueryManager()
+            ->query('select $*::timestamptz::text as v', [$date])
+            ->current()['v'] ?? null;
+        self::assertSame('1900-01-01 00:00:00+00:09:21', $fromParameter);
+
+        $fromLiteral = $session->getQueryManager()
+            ->query(sprintf('select %s::text as v', $converter->toPg($date, 'timestamptz', $session)))
+            ->current()['v'] ?? null;
+        self::assertSame('1900-01-01 00:00:00+00:09:21', $fromLiteral);
+    }
+
+    /**
      * 'infinity' has no DateTime equivalent: a ConverterException instead of PHP's DateMalformedStringException.
      *
      * @throws FoundationException

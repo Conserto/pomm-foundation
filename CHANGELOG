@@ -1,7 +1,8 @@
-== VERSION 5.0.1
+== VERSION 5.1.0
 
  * Fix the transaction status after a query error: it stayed PGSQL_TRANSACTION_ACTIVE until the next query, not INERROR or IDLE
  * An empty query, or a COPY to or from the client (not supported), raises an SqlException saying so, not one with no message
+ * PgTimestamp writes the seconds of a UTC offset ('+00:09:21', local mean time): it dropped them and stored a time off by as much
 
 == VERSION 5.0.0
 
