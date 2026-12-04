@@ -10,6 +10,7 @@
  * Inspector::getTypeEnumValues() gives the labels in their declared order, and getCompositeInformation() the fields in order
  * Inspector::getTypeInformation() without schema gives the type the search_path finds, not any type of that name
  * BC BREAK - Inspector::getTypeEnumValues() returns [] for an enum without label, not null as for a type that is no enum. See UPGRADE-5.0.md
+ * BC BREAK - Inspector::getPrimaryKey() gives the key columns in the order the key declares them, not in reverse column order. See UPGRADE-5.0.md
 
 == VERSION 5.0.0
 

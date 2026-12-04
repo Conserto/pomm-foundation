@@ -16,6 +16,7 @@ It also changes the library itself. Read the sections that match what your appli
 - `Inspector::getTableFieldInformation()` declares that it never returns null (section 16).
 - `ResultHandler::fieldExist()` looks up the exact field name (section 17).
 - Since 5.1.0, `Inspector::getTypeEnumValues()` returns an empty array for an enum without label (section 18).
+- Since 5.1.0, `Inspector::getPrimaryKey()` gives the key columns in the order the key declares them (section 19).
 
 ## 1. Update your test base classes
 
@@ -276,3 +277,9 @@ A field whose name holds a double quote (`a"b`) can now be read by its name. Cod
 ## 18. `Inspector::getTypeEnumValues()` returns an empty array for an enum without label
 
 Since 5.1.0, an enum created without label (`create type e as enum ()`) gives `[]`, not `null`: `null` now only means the oid is no enum or no type. Code using `null` to detect an empty enum must test `=== []`.
+
+## 19. `Inspector::getPrimaryKey()` gives the key columns in their declared order
+
+Since 5.1.0, the columns come in the order the primary key declares them, which is also the order of the key's index. They came in reverse column order: for `primary key (with_complex_pk_id, another_id)` on columns declared in that order, it gave `['another_id', 'with_complex_pk_id']` and now gives `['with_complex_pk_id', 'another_id']`. Columns the key `INCLUDE`s are still left out.
+
+Code relying on the old order, such as code generated from it or tests comparing it, must follow the new one. Code using the list as a set of names, or as keys to look values up, is not affected.
