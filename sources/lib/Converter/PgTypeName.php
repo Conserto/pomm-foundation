@@ -24,15 +24,20 @@ namespace PommProject\Foundation\Converter;
  *   the name is taken as PostgreSQL reports it (public.my_type gives "public"."my_type", public.ORDER gives
  *   "public"."ORDER", user.account gives "user"."account"). A qualified name relying on folding (PUBLIC.MY_TYPE for
  *   public.my_type) must be given in lower case.
- * - A name without schema can be an SQL alias or a keyword (int, varchar, TEXT): it is quoted only when it mixes ASCII
- *   upper and lower case letters (Status gives "Status"), or when PostgreSQL cannot read it unquoted: a character
- *   other than a letter, a digit, '_' or '$', or a leading digit or '$' (my-enum gives "my-enum"). For a type created
- *   as "STATUS" or "order", give the name quoted.
+ * - A name without schema can be an SQL alias or a keyword (int, varchar), written in upper case relying on folding
+ *   (TEXT, INT4): such a name holds ASCII letters, digits, '_' and '$' only. It is quoted when it holds an ASCII upper
+ *   case letter and any character other than A-Z, 0-9, '_' and '$', which no keyword written in upper case holds and
+ *   which PostgreSQL, folding ASCII letters only, would keep as is (Status gives "Status", ÉTAT gives "ÉTAT"); or when
+ *   PostgreSQL cannot read it unquoted: a character other than a letter, a digit, '_' or '$', or a leading digit or '$'
+ *   (my-enum gives "my-enum"). A name PostgreSQL reads unquoted and holding no ASCII upper case letter has nothing to
+ *   fold and is kept (État). For a type created as "STATUS" or "order", give the name quoted.
  *
- * A lower case letter is an ASCII one or, in UTF-8, any other (éTAT gives "éTAT"): in a database of a single-byte
- * encoding, where PostgreSQL also folds non-ASCII letters, give such a name quoted. A name holding a space or a
- * control character, a parenthesis, a bracket, a comma, a colon, a semicolon, a quote or more than one dot outside
- * quotes (character varying, numeric(10,2), int4::text) is returned unchanged.
+ * This assumes a UTF-8 database: in a single-byte encoding (LATIN1), PostgreSQL also folds non-ASCII letters, so give
+ * a name holding a non-ASCII upper case letter quoted.
+ *
+ * A name holding, outside quotes, a space or a control character, a parenthesis, a bracket other than its [] array
+ * suffixes, a comma, a colon, a semicolon, a quote or more than one dot (character varying, numeric(10,2),
+ * int4::text) is returned unchanged.
  *
  * This is not an escaping function: a name it does not recognise is returned unchanged. Give it type names from the
  * code, never from user input (use Connection::escapeIdentifier() for those).
@@ -86,12 +91,12 @@ final class PgTypeName
             return $part;
         }
 
-        // PostgreSQL folds ASCII letters only: a lower case letter, or a non-ASCII upper case one, next to them makes
-        // the case matter (ÉTAT would be read État). Not under /u: a name that is not UTF-8 fails it.
+        // An SQL keyword or alias relying on folding (TEXT, INT4) holds ASCII upper case letters, digits, '_' and '$'
+        // only. With any other character in a name holding an ASCII upper case letter, the name is no keyword, and
+        // PostgreSQL, which folds ASCII letters only, would change part of it: it is meant as written (Status, ÉTAT).
         $quoted = $qualified
             || preg_match(self::IDENTIFIER, $part) !== 1
-            || (preg_match('/[A-Z]/', $part) === 1
-                && (preg_match('/[a-z]/', $part) === 1 || preg_match('/\p{Ll}|(?![A-Z])\p{Lu}/u', $part) === 1));
+            || (preg_match('/[A-Z]/', $part) === 1 && preg_match('/[^A-Z0-9_$]/', $part) === 1);
 
         return $quoted ? sprintf('"%s"', $part) : $part;
     }

@@ -34,6 +34,9 @@ final class PgTypeNameTest extends TestCase
     #[TestWith(['"public"."Status"'])]
     #[TestWith(['"public"."my.type"'])]
     #[TestWith(['été'])]
+    #[TestWith(['État'])]
+    #[TestWith(['ÉÉ'])]
+    #[TestWith(['MY_TYPE$2'])]
     #[TestWith(['order'])]
     #[TestWith(['int'])]
     #[TestWith(["Status\n"])]
@@ -55,14 +58,21 @@ final class PgTypeNameTest extends TestCase
         self::assertSame($type, PgTypeName::quote($type));
     }
 
-    /** Without schema, a name mixing upper and lower case letters is quoted. */
+    /**
+     * Without schema, a name holding an ASCII upper case letter and any character no SQL keyword holds (other than
+     * A-Z, 0-9, '_' and '$') is quoted: PostgreSQL, folding ASCII letters only, would change part of it.
+     */
     #[TestWith(['Status', '"Status"'])]
     #[TestWith(['Catégorie', '"Catégorie"'])]
     #[TestWith(['éTAT', '"éTAT"'])]
     #[TestWith(['ÉTAT', '"ÉTAT"'])]
+    #[TestWith(['Aǅ', '"Aǅ"'])]
+    #[TestWith(['Nº', '"Nº"'])]
+    #[TestWith(["E\u{301}TAT", "\"E\u{301}TAT\""])]
+    #[TestWith(["MYTYPE\xC9", "\"MYTYPE\xC9\""])]
     #[TestWith(["MyType\xE9", "\"MyType\xE9\""])]
     #[TestWith(['Status[]', '"Status"[]'])]
-    public function testQuotesMixedCaseNames(string $type, string $expected): void
+    public function testQuotesCaseSensitiveNames(string $type, string $expected): void
     {
         self::assertSame($expected, PgTypeName::quote($type));
     }
@@ -92,8 +102,30 @@ final class PgTypeNameTest extends TestCase
     #[TestWith(['MY-ENUM', '"MY-ENUM"'])]
     #[TestWith(['1type', '"1type"'])]
     #[TestWith(['public.my-table[]', '"public"."my-table"[]'])]
+    #[TestWith(['$type', '"$type"'])]
     public function testQuotesOtherCharacters(string $type, string $expected): void
     {
         self::assertSame($expected, PgTypeName::quote($type));
+    }
+
+    /** Names quoted before the cache of quoted names is emptied are quoted the same after. */
+    public function testQuotesTheSameOnceTheCacheIsEmptied(): void
+    {
+        self::assertSame('"Status"[]', PgTypeName::quote('Status[]'));
+        self::assertSame('"public"."Status"', PgTypeName::quote('public.Status'));
+
+        // More names than the cache holds: it is emptied on the way.
+        for ($i = 0; $i < 1001; $i++) {
+            PgTypeName::quote(sprintf('Type%d', $i));
+        }
+
+        $quoted = new \ReflectionProperty(PgTypeName::class, 'quoted')->getValue();
+        self::assertIsArray($quoted);
+        self::assertLessThanOrEqual(1000, count($quoted), 'the cache is bounded');
+        self::assertArrayNotHasKey('Status[]', $quoted, 'the cache was emptied');
+
+        self::assertSame('"Status"[]', PgTypeName::quote('Status[]'));
+        self::assertSame('"public"."Status"', PgTypeName::quote('public.Status'));
+        self::assertSame('"Type1000"', PgTypeName::quote('Type1000'));
     }
 }
