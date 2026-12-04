@@ -34,7 +34,6 @@ final class PgTypeNameTest extends TestCase
     #[TestWith(['"public"."Status"'])]
     #[TestWith(['"public"."my.type"'])]
     #[TestWith(['été'])]
-    #[TestWith(['ÉTAT'])]
     #[TestWith(['order'])]
     #[TestWith(['int'])]
     #[TestWith(["Status\n"])]
@@ -60,6 +59,8 @@ final class PgTypeNameTest extends TestCase
     #[TestWith(['Status', '"Status"'])]
     #[TestWith(['Catégorie', '"Catégorie"'])]
     #[TestWith(['éTAT', '"éTAT"'])]
+    #[TestWith(['ÉTAT', '"ÉTAT"'])]
+    #[TestWith(["MyType\xE9", "\"MyType\xE9\""])]
     #[TestWith(['Status[]', '"Status"[]'])]
     public function testQuotesMixedCaseNames(string $type, string $expected): void
     {

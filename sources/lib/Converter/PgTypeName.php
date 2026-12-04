@@ -86,11 +86,12 @@ final class PgTypeName
             return $part;
         }
 
-        // PostgreSQL folds ASCII letters only, but a non-ASCII lower case letter next to them makes the case matter too.
+        // PostgreSQL folds ASCII letters only: a lower case letter, or a non-ASCII upper case one, next to them makes
+        // the case matter (ÉTAT would be read État). Not under /u: a name that is not UTF-8 fails it.
         $quoted = $qualified
             || preg_match(self::IDENTIFIER, $part) !== 1
             || (preg_match('/[A-Z]/', $part) === 1
-                && (preg_match('/[a-z]/', $part) === 1 || preg_match('/\p{Ll}/u', $part) === 1));
+                && (preg_match('/[a-z]/', $part) === 1 || preg_match('/\p{Ll}|(?![A-Z])\p{Lu}/u', $part) === 1));
 
         return $quoted ? sprintf('"%s"', $part) : $part;
     }
