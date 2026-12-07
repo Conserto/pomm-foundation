@@ -373,6 +373,154 @@ final class InspectorTest extends FoundationSessionTestCase
     }
 
     /**
+     * Without schema, another session's temporary type is left out, the session's own is found.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testGetTypeInformationLeavesOutOtherSessionsTemporaryType(): void
+    {
+        // Kept until the end: once freed, the other session closes and its temporary type is dropped.
+        $otherSession = $this->buildSession();
+        $otherSession->getConnection()
+            ->executeAnonymousQuery('create type pg_temp.inspector_test_temp as (a int4)');
+        $this->getSession()->getConnection()
+            ->executeAnonymousQuery('create type pg_temp.inspector_test_own_temp as (a int4)');
+        $inspector = $this->getInspector();
+
+        self::assertNull($inspector->getTypeInformation('inspector_test_temp'));
+        self::assertNotNull($inspector->getTypeInformation('inspector_test_own_temp'));
+    }
+
+    /**
+     * The inspector calls the pg_catalog functions, not those of the same name in a schema the search_path puts first.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testCatalogFunctionsAreNotShadowed(): void
+    {
+        $connection = $this->getSession()->getConnection();
+        $inspector = $this->getInspector();
+        $someone = $inspector->getTypeInformation('someone', 'inspector_test');
+        $rating = $inspector->getTypeInformation('sponsor_rating', 'inspector_test');
+        self::assertNotNull($someone);
+        self::assertNotNull($rating);
+        // Each function gives a wrong result if called: format() 'shadowed', array_agg() {}, unnest() no row,
+        // count() -1.
+        $connection->executeAnonymousQuery(<<<SQL
+            drop schema if exists inspector_test_shadow cascade;
+            create schema inspector_test_shadow;
+            create function inspector_test_shadow.format(text, name, name) returns text
+                language sql as \$\$select 'shadowed'\$\$;
+            create function inspector_test_shadow.keep_names(name[], name) returns name[]
+                language sql as \$\$select \$1\$\$;
+            create aggregate inspector_test_shadow.array_agg(name)
+                (sfunc = inspector_test_shadow.keep_names, stype = name[], initcond = '{}');
+            create function inspector_test_shadow.unnest(int2[]) returns setof int2
+                language sql as \$\$select 1::int2 where false\$\$;
+            create function inspector_test_shadow.keep_count(int8, pg_catalog.pg_class) returns int8
+                language sql as \$\$select \$1\$\$;
+            create aggregate inspector_test_shadow.count(pg_catalog.pg_class)
+                (sfunc = inspector_test_shadow.keep_count, stype = int8, initcond = '-1');
+            SQL);
+
+        try {
+            $connection->executeAnonymousQuery('set search_path = inspector_test_shadow, pg_catalog');
+
+            $relations = [];
+            foreach ($inspector->getSchemas() as $schema) {
+                $relations[$schema['name']] = $schema['relations'];
+            }
+            self::assertSame(3, $relations['inspector_test'] ?? null, 'count()');
+            self::assertSame(
+                ['int4', 'inspector_test._someone', '_timestamptz'],
+                $inspector->getTableFieldInformation($this->getTableOid('with_simple_pk'))->slice('type'),
+                'format()'
+            );
+            self::assertSame(
+                ['name' => 'inspector_test.someone', 'category' => 'C'],
+                $inspector->getTypeCategory($someone['oid']),
+                'format()'
+            );
+            self::assertSame(
+                ['with_complex_pk_id', 'another_id'],
+                $inspector->getPrimaryKey($this->getTableOid('with_complex_pk')),
+                'array_agg() or unnest()'
+            );
+            self::assertSame(
+                ['platinum', 'gold', 'silver', 'bronze', 'aluminium'],
+                $inspector->getTypeEnumValues($rating['oid']),
+                'array_agg()'
+            );
+        } finally {
+            $connection->executeAnonymousQuery('reset search_path; drop schema if exists inspector_test_shadow cascade');
+        }
+    }
+
+    /**
+     * A domain over an enum gives the enum's labels, through every domain level; a domain over another type null.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testGetTypeEnumValuesOfDomain(): void
+    {
+        $this->getSession()->getConnection()->executeAnonymousQuery(
+            'create domain inspector_test.rating as inspector_test.sponsor_rating; '
+            . 'create domain inspector_test.top_rating as inspector_test.rating; '
+            . 'create domain inspector_test.positive as int4 check (value > 0)'
+        );
+        $inspector = $this->getInspector();
+        $labels = ['platinum', 'gold', 'silver', 'bronze', 'aluminium'];
+
+        foreach (['rating', 'top_rating'] as $domain) {
+            $type = $inspector->getTypeInformation($domain, 'inspector_test');
+            self::assertNotNull($type);
+            self::assertSame($labels, $inspector->getTypeEnumValues($type['oid']), $domain);
+        }
+
+        $positive = $inspector->getTypeInformation('positive', 'inspector_test');
+        self::assertNotNull($positive);
+        self::assertNull($inspector->getTypeEnumValues($positive['oid']));
+        self::assertNull($inspector->getTypeEnumValues(0), 'no type');
+    }
+
+    /**
+     * A domain over a composite type gives the composite's fields, through every domain level; a domain over another
+     * type no field.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testGetCompositeInformationOfDomain(): void
+    {
+        $this->getSession()->getConnection()->executeAnonymousQuery(
+            'create domain inspector_test.patron as inspector_test.someone; '
+            . 'create domain inspector_test.main_patron as inspector_test.patron; '
+            . 'create domain inspector_test.positive as int4 check (value > 0)'
+        );
+        $inspector = $this->getInspector();
+        $fields = [
+            ['name' => 'first_names', 'type' => '_varchar'],
+            ['name' => 'last_name', 'type' => 'varchar'],
+            ['name' => 'age', 'type' => 'int4'],
+        ];
+
+        foreach (['patron', 'main_patron'] as $domain) {
+            $type = $inspector->getTypeInformation($domain, 'inspector_test');
+            self::assertNotNull($type);
+            self::assertSame(
+                $fields,
+                iterator_to_array($inspector->getCompositeInformation($type['oid']), false),
+                $domain
+            );
+        }
+
+        $positive = $inspector->getTypeInformation('positive', 'inspector_test');
+        self::assertNotNull($positive);
+        self::assertTrue($inspector->getCompositeInformation($positive['oid'])->isEmpty());
+        self::assertTrue($inspector->getCompositeInformation(23)->isEmpty(), 'int4');
+        self::assertTrue($inspector->getCompositeInformation(0)->isEmpty(), 'no type');
+    }
+
+    /**
      * @throws FoundationException from getInspector() / getVersion()
      */
     public function testGetVersion(): void

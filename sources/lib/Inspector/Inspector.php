@@ -37,6 +37,27 @@ use PommProject\Foundation\Where;
  */
 class Inspector extends Client
 {
+    /**
+     * Common table expression base_type (oid, typtype, typrelid): the pg_type row (alias t) the :condition selects, a
+     * domain resolved to its base type through every level (a domain over a domain). It holds no row for no type.
+     */
+    private const string BASE_TYPE_CTE = <<<SQL
+        with recursive
+            type_chain as (
+                select t.oid, t.typtype, t.typbasetype, t.typrelid
+                from pg_catalog.pg_type t
+                where :condition
+                union all
+                select base.oid, base.typtype, base.typbasetype, base.typrelid
+                from type_chain dom
+                    join pg_catalog.pg_type base on base.oid = dom.typbasetype
+                where dom.typtype = 'd'
+            ),
+            base_type as (
+                select oid, typtype, typrelid from type_chain where typtype <> 'd'
+            )
+        SQL;
+
     /** @see ClientInterface */
     public function getClientType(): string
     {
@@ -63,7 +84,7 @@ class Inspector extends Client
                 n.nspname     as "name",
                 n.oid         as "oid",
                 d.description as "comment",
-                count(c)      as "relations"
+                pg_catalog.count(c) as "relations"
             from pg_catalog.pg_namespace n
                 left join pg_catalog.pg_description d on
                     n.oid = d.objoid and d.classoid = 'pg_catalog.pg_namespace'::regclass and d.objsubid = 0
@@ -124,7 +145,7 @@ class Inspector extends Client
                 att.attname      as "name",
                 case
                     when name.nspname = 'pg_catalog' then typ.typname
-                    else format('%s.%s', name.nspname, typ.typname)
+                    else pg_catalog.format('%s.%s', name.nspname, typ.typname)
                 end as "type",
                 pg_catalog.pg_get_expr(def.adbin, def.adrelid) as "default",
                 att.attnotnull   as "is_notnull",
@@ -196,10 +217,10 @@ class Inspector extends Client
     {
         $sql = <<<SQL
             select
-                array_agg(att.attname order by pk_key.position) as fields
+                pg_catalog.array_agg(att.attname order by pk_key.position) as fields
             from
                 pg_catalog.pg_index ind
-                    cross join lateral unnest((ind.indkey::int2[])[0:ind.indnkeyatts - 1])
+                    cross join lateral pg_catalog.unnest((ind.indkey::int2[])[0:ind.indnkeyatts - 1])
                         with ordinality as pk_key(attnum, position)
                     join pg_catalog.pg_attribute att on
                         att.attrelid = ind.indrelid and att.attnum = pk_key.attnum
@@ -282,7 +303,8 @@ class Inspector extends Client
 
     /**
      * Return the Oid of the given type name. It Additionally returns the type category. Without schema, among types
-     * of that name, the one the search_path finds, else the one with the lowest oid.
+     * of that name, the one the search_path finds, else the one with the lowest oid; the temporary types of other
+     * sessions are left out.
      *
      * @throws FoundationException
      *
@@ -307,6 +329,7 @@ class Inspector extends Client
             $condition->andWhere('n.nspname = $*', [$typeSchema]);
         } else {
             $sql = strtr($sql, [':join' => '']);
+            $condition->andWhere('not pg_catalog.pg_is_other_temp_schema(t.typnamespace)');
         }
 
         // Row shape given by the SQL above, which PHPStan cannot read.
@@ -330,7 +353,7 @@ class Inspector extends Client
             select
                 case
                     when n.nspname = 'pg_catalog' then t.typname
-                    else format('%s.%s', n.nspname, t.typname)
+                    else pg_catalog.format('%s.%s', n.nspname, t.typname)
                 end as "name",
                 t.typcategory as "category"
             from
@@ -347,8 +370,9 @@ class Inspector extends Client
     }
 
     /**
-     * Return all possible values from an enumerated type in its natural order: an empty array for an enum without
-     * label, null if the oid is no enum or no type. A domain over an enum is not resolved to it: it gives null.
+     * Return all possible values from an enumerated type in its natural order, a domain resolved to its base type
+     * through every level: an empty array for an enum without label, null if the oid is no type, or a type that is
+     * neither an enum nor a domain over one.
      *
      * @throws FoundationException
      *
@@ -356,31 +380,32 @@ class Inspector extends Client
      */
     public function getTypeEnumValues(int $oid): ?array
     {
-        $sql = <<<SQL
+        $sql = self::BASE_TYPE_CTE . "\n" . <<<SQL
             select
                 coalesce(
-                    array_agg(e.enumlabel order by e.enumsortorder) filter (where e.oid is not null),
+                    pg_catalog.array_agg(e.enumlabel order by e.enumsortorder) filter (where e.oid is not null),
                     '{}'
                 ) as labels
             from
-                pg_catalog.pg_type t
-                    left join pg_catalog.pg_enum e on e.enumtypid = t.oid
+                base_type b
+                    left join pg_catalog.pg_enum e on e.enumtypid = b.oid
             where
-                :condition
-            group by t.oid
+                b.typtype = 'e'
+            group by b.oid
             SQL;
 
         // Row shape given by the SQL above, which PHPStan cannot read.
         /** @var array{labels: list<string>}|null $result */
         $result = $this
-            ->executeSql($sql, Where::create("t.oid = $* and t.typtype = 'e'", [$oid]))
+            ->executeSql($sql, Where::create('t.oid = $*', [$oid]))
             ->current();
 
         return $result['labels'] ?? null;
     }
 
     /**
-     * Return the structure of a composite row, its fields in order, a dropped field left out.
+     * Return the structure of a composite row, its fields in order, a dropped field left out. A domain is resolved to
+     * its base type, through every level.
      *
      * @throws FoundationException
      *
@@ -388,24 +413,22 @@ class Inspector extends Client
      */
     public function getCompositeInformation(int $oid): ConvertedResultIterator
     {
-        $sql = <<<SQL
+        $sql = self::BASE_TYPE_CTE . "\n" . <<<SQL
             select
                 a.attname as "name",
                 t.typname as "type"
             from
-                pg_catalog.pg_type orig
-                    join pg_catalog.pg_class c      on orig.typrelid = c.oid
+                base_type b
+                    join pg_catalog.pg_class c      on b.typrelid = c.oid
                     join pg_catalog.pg_attribute a  on a.attrelid = c.oid and a.attnum > 0
                                                        and not a.attisdropped
                     join pg_catalog.pg_type t       on t.oid = a.atttypid
-            where
-                :condition
             order by a.attnum
             SQL;
 
         // Row shape given by the SQL above, which PHPStan cannot read.
         /** @var ConvertedResultIterator<array{name: string, type: string}> $iterator */
-        $iterator = $this->executeSql($sql, Where::create('orig.oid = $*', [$oid]));
+        $iterator = $this->executeSql($sql, Where::create('t.oid = $*', [$oid]));
 
         return $iterator;
     }
