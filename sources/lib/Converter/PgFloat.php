@@ -17,6 +17,7 @@ use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\ConverterException;
 use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Internal\FloatText;
+use PommProject\Foundation\Internal\TypeName;
 use PommProject\Foundation\Session\Session;
 
 /**
@@ -35,6 +36,9 @@ class PgFloat implements ConverterInterface
     private const array FLOAT_TYPES = [
         'float4', 'pg_catalog.float4', 'real', 'float', 'float8', 'pg_catalog.float8', 'double precision',
     ];
+
+    /** @var array<string, true>|null The TypeName keys of FLOAT_TYPES, computed once. */
+    private static ?array $floatKeys = null;
 
     /** @see ConverterInterface */
     public function fromPg(?string $data, string $type, Session $session): ?float
@@ -95,6 +99,8 @@ class PgFloat implements ConverterInterface
      * silently losing the last ones: 1/3 was stored 0.33333333333333.
      *
      * - float4 / float8: the fewest digits (at most 17) that read back the same float, as PostgreSQL writes a float8.
+     *   A name readable by TypeName is also recognised under another spelling: quoted or not, with or without
+     *   pg_catalog ("float8", pg_catalog."float8"); double precision is recognised only as written.
      * - numeric and any other type: 15 significant digits, as PostgreSQL's float8 to numeric cast (0.1 + 0.2 gives
      *   0.3, not 0.30000000000000004).
      *
@@ -102,7 +108,31 @@ class PgFloat implements ConverterInterface
      */
     private function floatToText(float $data, string $type): string
     {
-        return in_array($type, self::FLOAT_TYPES, true) ? FloatText::write($data) : sprintf('%.15h', $data);
+        return self::isFloatType($type) ? FloatText::write($data) : sprintf('%.15h', $data);
+    }
+
+    /** Exactly one of FLOAT_TYPES (double precision, which TypeName cannot read), or another spelling of one. */
+    private static function isFloatType(string $type): bool
+    {
+        if (in_array($type, self::FLOAT_TYPES, true)) {
+            return true;
+        }
+
+        if (self::$floatKeys === null) {
+            self::$floatKeys = [];
+
+            foreach (self::FLOAT_TYPES as $floatType) {
+                $key = TypeName::fromRegistered($floatType)?->key();
+
+                if ($key !== null) {
+                    self::$floatKeys[$key] = true;
+                }
+            }
+        }
+
+        $key = TypeName::fromRegistered($type)?->key();
+
+        return $key !== null && isset(self::$floatKeys[$key]);
     }
 
     /**

@@ -106,6 +106,7 @@ final class PgFloatTest extends BaseConverterTestCase
         self::assertSame('0.3333333333333333', $converter->toPgStandardFormat($third, 'float8', $session));
         self::assertSame('0.30000000000000004', $converter->toPgStandardFormat($sum, 'float8', $session));
         self::assertSame('0.1', $converter->toPgStandardFormat(0.1, 'float8', $session));
+        self::assertSame('0.30000000000000004', $converter->toPgStandardFormat($sum, 'double precision', $session));
         self::assertSame($third, $this->sendToPostgres($third, 'float8', $session));
         self::assertSame($sum, $this->sendToPostgres($sum, 'float8', $session));
         self::assertSame("float8 '0.3333333333333333'", $converter->toPg($third, 'float8', $session));
@@ -117,6 +118,49 @@ final class PgFloatTest extends BaseConverterTestCase
         self::assertSame(0.3, $this->sendToPostgres($sum, 'numeric', $session));
         self::assertSame(1e20, $this->sendToPostgres(1e20, 'numeric', $session));
         self::assertSame(-1.0e-5, $this->sendToPostgres(-1.0e-5, 'float8', $session));
+    }
+
+    /**
+     * A float8 spelled otherwise, as the ConverterHolder finds it, is written with all its digits too, directly, through
+     * the session's converter pooler, as an array element, and in SQL read back by PostgreSQL (a float4 holds 0.3).
+     *
+     * @throws FoundationException
+     */
+    #[TestWith(['"float8"', 0.1 + 0.2])]
+    #[TestWith(['pg_catalog.float8', 0.1 + 0.2])]
+    #[TestWith(['pg_catalog."float8"', 0.1 + 0.2])]
+    #[TestWith(['"pg_catalog"."float8"', 0.1 + 0.2])]
+    #[TestWith(['"float4"', 0.3])]
+    public function testFullPrecisionUnderAnotherSpelling(string $type, float $readBack): void
+    {
+        $session = $this->buildSession();
+        $sum = 0.1 + 0.2;
+
+        self::assertSame('0.30000000000000004', new PgFloat()->toPgStandardFormat($sum, $type, $session));
+        self::assertSame('0.30000000000000004', $session->getConverter($type)->toPgStandardFormat($sum));
+        self::assertSame('{0.30000000000000004}', $session->getConverter($type . '[]')->toPgStandardFormat([$sum], $type . '[]'));
+        self::assertSame('0.3', $session->getConverter('"numeric"')->toPgStandardFormat($sum));
+
+        $result = $session->getQueryManager()
+            ->query(sprintf('select %s as my_test', new PgFloat()->toPg($sum, $type, $session)))
+            ->current();
+        self::assertSame($readBack, $result['my_test']);
+    }
+
+    /**
+     * A type of another schema or another case is not a float8: written with 15 significant digits, as numeric.
+     *
+     * @throws FoundationException
+     */
+    #[TestWith(['public.float8'])]
+    #[TestWith(['"public"."float8"'])]
+    #[TestWith(['FLOAT8'])]
+    #[TestWith(['"FLOAT8"'])]
+    #[TestWith(['_float8'])]
+    #[TestWith(['float8[]'])]
+    public function testOtherTypesWrittenWith15Digits(string $type): void
+    {
+        self::assertSame('0.3', new PgFloat()->toPgStandardFormat(0.1 + 0.2, $type, $this->buildSession()));
     }
 
     /**
