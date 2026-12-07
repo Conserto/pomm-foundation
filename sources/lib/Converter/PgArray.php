@@ -33,7 +33,7 @@ class PgArray extends ArrayTypeConverter
     /** Extract subtype from a formatted string (ie int4[] or _text), whose quoted parts may hold a line break. */
     public static function getSubType(string $type): string
     {
-        if (preg_match('/^(.+)\[\]$/s', $type, $matches) || preg_match('/^_(.+)$/s', $type, $matches)) {
+        if (preg_match('/^(.+)\[\]\z/s', $type, $matches) || preg_match('/^_(.+)\z/s', $type, $matches)) {
             return $matches[1];
         }
 

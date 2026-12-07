@@ -13,6 +13,8 @@
 namespace PommProject\Foundation\Tests\Unit\Converter;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PommProject\Foundation\Converter\ConverterClient;
+use PommProject\Foundation\Converter\PgArray;
 use PommProject\Foundation\Converter\PgString;
 use PommProject\Foundation\Exception\ConverterException;
 use PommProject\Foundation\Exception\FoundationException;
@@ -69,6 +71,33 @@ final class PgStringTest extends BaseConverterTestCase
                 $e->getMessage()
             );
         }
+    }
+
+    /**
+     * PostgreSQL's internal "char" type, as the Inspector reports it, finds PgString, registered under char, its name
+     * in pg_type: its values and arrays are written under that name; results, which libpq names char and _char, are
+     * read too.
+     *
+     * @throws FoundationException
+     */
+    public function testInternalCharType(): void
+    {
+        $session = $this->buildSession();
+
+        $char = $session->getClientUsingPooler('converter', '"char"');
+        self::assertInstanceOf(ConverterClient::class, $char);
+
+        self::assertSame("\"char\" 'x'", $char->toPg('x'));
+        // PgArray looks up the converter of its element type, "char".
+        self::assertSame("ARRAY[\"char\" 'p',\"char\" 'q']::\"char\"[]", new PgArray()->toPg(['p', 'q'], '"char"[]', $session));
+        self::assertSame(
+            ['t' => '"char"', 'c' => 'x', 'a' => ['p', 'q'], 'f' => 'z', 'fa' => ['p', 'q']],
+            $session->getQueryManager()->query(
+                'select pg_catalog.pg_typeof($*::"char")::text as t, $*::"char" as c, $*::"char"[] as a, '
+                . '\'z\'::"char" as f, array[\'p\', \'q\']::"char"[] as fa',
+                ['x', 'x', ['p', 'q']]
+            )->current()
+        );
     }
 
     /**

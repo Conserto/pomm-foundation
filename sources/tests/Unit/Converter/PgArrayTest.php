@@ -29,6 +29,22 @@ use PommProject\Foundation\Session\Session;
 final class PgArrayTest extends BaseConverterTestCase
 {
     /**
+     * An array type name ends with [] or starts with _; a line break is read as any other character, in a quoted part
+     * as at the end of the name: a name ending with [] then a line break is no array, one starting with _ is.
+     */
+    #[TestWith(['int4[]', 'int4'])]
+    #[TestWith(['_int4', 'int4'])]
+    #[TestWith(['int4[][]', 'int4[]'])]
+    #[TestWith(["public.\"a\nb\"[]", "public.\"a\nb\""])]
+    #[TestWith(['int4', 'int4'])]
+    #[TestWith(["int4[]\n", "int4[]\n"])]
+    #[TestWith(["_int4\n", "int4\n"])]
+    public function testGetSubType(string $type, string $subType): void
+    {
+        self::assertSame($subType, PgArray::getSubType($type));
+    }
+
+    /**
      * @throws FoundationException
      */
     public function testFromPg(): void

@@ -20,6 +20,10 @@ use PommProject\Foundation\Where;
 /**
  * Database structure inspector.
  *
+ * The queries call the pg_catalog functions, but their operators (=, ~, ||...), IN lists and casts (::regclass) are
+ * resolved by name, as in any query (see search_path in PostgreSQL's documentation): an operator or type created in
+ * a schema searched before pg_catalog would be used instead. The search_path must only list trusted schemas.
+ *
  * @copyright 2014 - 2015 Grégoire HUBERT
  * @author    Grégoire HUBERT
  * @license   X11 {@link http://opensource.org/licenses/mit-license.php}

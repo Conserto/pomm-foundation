@@ -17,7 +17,7 @@
  * A converter is also found under its type name quoted ("Status" for Status, "public"."my_type") or with or without pg_catalog
  * PgFloat writes float4 / float8 with all their digits under another spelling too ("float8", pg_catalog."float8"), not 15
  * BC BREAK - Inspector type names read back: schema.type[] for a user array, qualified composite fields, "char", quoted parts. See UPGRADE-5.0.md
- * Fix PgArray not reading as an array a type name whose quoted part holds a line break (public."a<LF>b"[])
+ * Fix PgArray reading a type name with a line break: public."a<LF>b"[] is an array, int4[]<LF> is not
 
 == VERSION 5.0.0
 
