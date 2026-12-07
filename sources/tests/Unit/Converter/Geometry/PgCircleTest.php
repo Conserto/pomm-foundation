@@ -198,7 +198,7 @@ final class PgCircleTest extends BaseConverterTestCase
         $converter = new PgCircle();
 
         $sql = $converter->toPg(new Circle('<(1,2),3>'), 'pg_temp.BigCircle', $session);
-        self::assertSame("pg_temp.\"BigCircle\"('<(1,2),3>')", $sql);
+        self::assertSame("\"pg_temp\".\"BigCircle\"('<(1,2),3>')", $sql);
         self::assertSame(
             ['v' => '{"<(1,2),3>",NULL}'],
             $session->getQueryManager()

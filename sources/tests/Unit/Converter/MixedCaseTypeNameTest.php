@@ -23,6 +23,7 @@ use PommProject\Foundation\Converter\PgTypeName;
 use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Exception\SqlException;
+use PommProject\Foundation\Session\ResultHandler;
 use PommProject\Foundation\Session\Session;
 use PommProject\Foundation\Tests\Fixture\Enum\BackedEnum;
 
@@ -84,22 +85,39 @@ final class MixedCaseTypeNameTest extends BaseConverterTestCase
     }
 
     /**
-     * A non ASCII name holding an ASCII upper case letter is quoted too.
+     * A non ASCII name holding an ASCII upper case letter is quoted too: PostgreSQL folds ASCII letters only. A name
+     * without ASCII upper case letter is written unquoted, and found as it is in a UTF-8 database: those cases are
+     * skipped on another one.
      *
      * @throws FoundationException
      */
-    public function testNonAsciiName(): void
+    #[TestWith(['Catégorie', '"Catégorie"'])]
+    #[TestWith(['ÉTAT', '"ÉTAT"'])]
+    #[TestWith(['Nº', '"Nº"'])]
+    #[TestWith(['État', 'État'])]
+    #[TestWith(['ÉÉ', 'ÉÉ'])]
+    public function testNonAsciiName(string $type, string $written): void
     {
         $session = $this->session;
-        $session->getConnection()->executeAnonymousQuery(
-            'DROP DOMAIN IF EXISTS "Catégorie" CASCADE; CREATE DOMAIN "Catégorie" AS text'
+        $connection = $session->getConnection();
+        $encoding = $connection->executeAnonymousQuery('show server_encoding');
+        self::assertInstanceOf(ResultHandler::class, $encoding);
+
+        if ($written === $type && $encoding->fetchRow(0)['server_encoding'] !== 'UTF8') {
+            self::markTestSkipped('A name written unquoted is found as it is in a UTF-8 database only.');
+        }
+
+        $quoted = $connection->escapeIdentifier($type);
+        $connection->executeAnonymousQuery(
+            sprintf('DROP DOMAIN IF EXISTS %1$s CASCADE; CREATE DOMAIN %1$s AS text', $quoted)
         );
 
         try {
-            $sql = new PgString()->toPg('x', 'Catégorie', $session);
+            $sql = new PgString()->toPg('x', $type, $session);
+            self::assertSame(sprintf("%s 'x'", $written), $sql);
             self::assertSame('x', $this->select($sql, $session));
         } finally {
-            $session->getConnection()->executeAnonymousQuery('DROP DOMAIN "Catégorie" CASCADE');
+            $connection->executeAnonymousQuery(sprintf('DROP DOMAIN %s CASCADE', $quoted));
         }
     }
 
@@ -142,7 +160,7 @@ final class MixedCaseTypeNameTest extends BaseConverterTestCase
         $session = $this->session;
         $converter = new PgString();
 
-        self::assertSame("public.\"MixedLabel\" 'x'", $converter->toPg('x', 'public.MixedLabel', $session));
+        self::assertSame("\"public\".\"MixedLabel\" 'x'", $converter->toPg('x', 'public.MixedLabel', $session));
         self::assertSame('x', $this->select($converter->toPg('x', 'public.MixedLabel', $session), $session));
         self::assertNull($this->select($converter->toPg(null, 'MixedLabel', $session), $session));
     }
