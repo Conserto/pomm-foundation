@@ -170,6 +170,20 @@ final class PreparedQueryTest extends FoundationSessionTestCase
     }
 
     /**
+     * A precision is dropped and [n] read as []: an array value is converted as an array of the type.
+     *
+     * @throws FoundationException
+     */
+    public function testParameterTypeWithPrecisionAndSizedDimensions(): void
+    {
+        $session = $this->buildSession();
+        $query = new PreparedQuery('select $*::numeric(10,2)[] as a, $*::int4[3] as b');
+        $session->registerClient($query);
+
+        self::assertSame(['a' => '{1.50,2.00}', 'b' => '{1,2}'], $query->execute([[1.5, 2], [1, 2]])->fetchRow(0));
+    }
+
+    /**
      * The converter is given the type as PostgreSQL reads it, quotes included, or as 5.0 read it when only that name
      * has a converter.
      *

@@ -55,11 +55,13 @@ trait QueryParameterParserTrait
      * parameter is a timestamp. Pomm uses these type hints to convert PHP representation to PostgreSQL data value.
      *
      * The type is read as PostgreSQL reads it: one or two parts, each quoted or folded to lower case (ASCII letters
-     * only, as PostgreSQL does in a UTF-8 database), then any number of [] (INT4 gives int4, Status gives status,
-     * "Status" stays "Status", public."my.type" is read whole). If the session's converter pooler has no converter for
+     * only, as PostgreSQL does in a UTF-8 database), then a precision if any, dropped, then any number of [] or [n], read
+     * as [] (INT4 gives int4, Status gives status, "Status" stays "Status", public."my.type" is read whole,
+     * numeric(10,2)[] gives numeric[], int4[3] int4[]). If the session's converter pooler has no converter for
      * it, the type is read as before 5.1.0, quotes removed, without folding (Zstatus finds a converter registered as
      * Zstatus only). Other text after '::' is read as before: up to the first character other than a letter, a digit,
-     * '_', '.' or '"', then any number of [] (double precision gives double). An untyped parameter gives ''.
+     * '_', '.' or '"', then any number of [] (double precision gives double). A type of several words is read as its
+     * first word (timestamp with time zone[] gives timestamp). An untyped parameter gives ''.
      *
      * @param   mixed $string SQL query.
      * @return  array<int, string>

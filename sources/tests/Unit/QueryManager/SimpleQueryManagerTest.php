@@ -296,6 +296,24 @@ final class SimpleQueryManagerTest extends FoundationSessionTestCase
     }
 
     /**
+     * A precision is dropped and [n] read as []: an array value is converted as an array of the type, where the
+     * converter of the type was given the PHP array.
+     *
+     * @throws FoundationException|SqlException
+     */
+    public function testParameterTypeWithPrecisionAndSizedDimensions(): void
+    {
+        self::assertSame(
+            ['a' => [1.5, 2.0], 'b' => ['x', 'y'], 'c' => [3.25], 'd' => [1, 2], 'e' => [[1, 2], [3, 4]]],
+            $this->getQueryManager($this->buildSession())->query(
+                'select $*::numeric(10,2)[] as a, $*::varchar(10)[] as b, $*::numeric ( 10 , 2 )[] as c, '
+                . '$*::int4[3] as d, $*::int4[3][3] as e',
+                [[1.5, 2], ['x', 'y'], [3.25], [1, 2], [[1, 2], [3, 4]]]
+            )->current()
+        );
+    }
+
+    /**
      * The converter is given the type as PostgreSQL reads it, quotes included.
      *
      * @throws FoundationException|SqlException

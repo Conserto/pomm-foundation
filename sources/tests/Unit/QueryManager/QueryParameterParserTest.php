@@ -34,7 +34,8 @@ use PommProject\Foundation\Tests\Fixture\QueryManager\QueryParameterParser;
 final class QueryParameterParserTest extends FoundationSessionTestCase
 {
     /**
-     * An unquoted part is folded to lower case (ASCII letters only), a quoted part kept as written, quotes included.
+     * An unquoted part is folded to lower case (ASCII letters only), a quoted part kept as written, quotes included; a
+     * precision is dropped, each [] or [n] given as [].
      * The converters are registered as PostgreSQL or the Inspector report the names (int4, status, public."my type").
      *
      * @param list<string> $expected
@@ -54,6 +55,11 @@ final class QueryParameterParserTest extends FoundationSessionTestCase
     #[TestWith(['select $*::"a$b"', ['"a$b"']])]
     #[TestWith(['select $*::INT4[], $*::INT4[][]', ['int4[]', 'int4[][]']])]
     #[TestWith(['select $*::"Status"[], $*::_INT4, $*::_INT4[]', ['"Status"[]', '_int4', '_int4[]']])]
+    #[TestWith(['select $*::numeric(10,2)[], $*::varchar(10)[], $*::numeric ( 10 , 2 )[], $*::NUMERIC(10)', ['numeric[]', 'varchar[]', 'numeric[]', 'numeric']])]
+    #[TestWith(['select $*::INT4[3], $*::int4[3][3], $*::int4[][2], $*::Status(1)[]', ['int4[]', 'int4[][]', 'int4[][]', 'status[]']])]
+    #[TestWith(['select $*::numeric(10,-2)[], $*::Status(Point, 4326)[], $*::NUMERIC(+5)', ['numeric[]', 'status[]', 'numeric']])]
+    #[TestWith(["select $*::Status('x')[], $*::Status(1.5)[], $*::Status(-1e3)[], $*::Status('a$*::INT4')", ['status[]', 'status[]', 'status[]', 'status', 'int4']])]
+    #[TestWith(['select $*::numeric(10,2) [], $*::INT4 [], $*::int4[ 3 ], $*::int4[] [ ]', ['numeric[]', 'int4[]', 'int4[]', 'int4[][]']])]
     public function testTypeAsPostgresqlReadsIt(string $sql, array $expected): void
     {
         self::assertSame($expected, $this->parser()->getParametersType($sql));
@@ -96,6 +102,62 @@ final class QueryParameterParserTest extends FoundationSessionTestCase
     public function testOtherTextReadAsBefore(string $sql, array $expected): void
     {
         self::assertSame($expected, $this->parser()->getParametersType($sql));
+    }
+
+    /**
+     * A type of several words is read as its first word, followed by [] too: only PostgreSQL could tell its words from
+     * the rest of the query (a CAST to an array type). PATTERN marks it (<incomplete>) when it ends with [] after an
+     * unquoted name without schema, as SQL's keywords are, not after a subscript ([1]) or another name.
+     *
+     * @throws FoundationException|\ReflectionException
+     */
+    public function testTypeOfSeveralWordsEndingWithBrackets(): void
+    {
+        $sql = 'select $*::TIMESTAMP WITH TIME ZONE[], $*::Double Precision[], $*::character varying(10)[], '
+            . '$*::Timestamp(3) with time zone[], $*::INTERVAL DAY TO SECOND(3)[], $*::TIMESTAMP WITH TIME ZONE [ ], '
+            . '$*::TIMESTAMP WITH TIME ZONE[][], cast($*::TEXT as int4[]), $*::INT4 and arr[1], $*::INT4[] and arr[], '
+            . 'cast($*::"Status" as text[]), cast($*::PG_CATALOG.INT4 as text[]), $*::Timestamp with time zone';
+
+        self::assertSame(
+            ['timestamp', 'Double', 'character', 'timestamp', 'interval', 'timestamp', 'timestamp', 'text', 'int4', 'int4[]', '"Status"', 'pg_catalog.int4', 'timestamp'],
+            $this->parser()->getParametersType($sql)
+        );
+
+        $pattern = new \ReflectionClassConstant(ParameterTypes::class, 'PATTERN')->getValue();
+        self::assertIsString($pattern);
+        preg_match_all(
+            $pattern,
+            $sql,
+            $matches,
+            PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL
+        );
+        self::assertSame(
+            [true, true, true, true, true, true, true, true, false, false, false, false, false],
+            array_map(fn (array $match): bool => $match['incomplete'] !== null, $matches)
+        );
+    }
+
+    /**
+     * A type read with a precision or a size, before [], reads differently from 5.0: without converter for its element
+     * type, the type is given as 5.0 read it; without session, the session is asked and fails.
+     *
+     * @throws FoundationException
+     */
+    public function testPrecisionAndSizeReadDifferentlyFrom50(): void
+    {
+        self::assertSame(
+            ['numeric', 'int4'],
+            ParameterTypes::read('select $*::numeric(10,2)[], $*::int4[3]', fn (): ConverterHolder => new ConverterHolder())
+        );
+
+        foreach (['select $*::numeric(10,2)[]', 'select $*::int4[3]', 'select $*::int4 []'] as $sql) {
+            try {
+                new QueryParameterParser(null)->getParametersType($sql);
+                self::fail('A FoundationException was expected.');
+            } catch (FoundationException $exception) {
+                self::assertSame('No session.', $exception->getMessage());
+            }
+        }
     }
 
     /**
