@@ -520,10 +520,11 @@ If no client class is provided, the default ``PommProject\Foundation\QueryManage
 
 The example above shows how to pass simple but also complex parameters like geomtric types and arrays.
 
-The type is read as a single word, which may hold a schema and quotes, followed by any number of ``[]``:
+The type is read as PostgreSQL reads it: one or two parts, each unquoted, folded to lower case (ASCII letters only, as PostgreSQL does in a UTF-8 database), or quoted, kept as written, followed by any number of ``[]``. The query itself is sent unchanged:
 
+- ``$*::INT4`` is converted by the converter of ``int4``, ``$*::Status`` by the one of ``status``. A quoted part is read whole and keeps its quotes, which the converters read: ``$*::"STATUS"`` and ``$*::public."my type"`` find a converter registered as ``STATUS`` and ``public."my type"``, and give it the type ``"STATUS"`` and ``public."my type"``.
+- When no converter is registered under that reading, the type is read as before 5.1.0, quotes removed, without folding: ``$*::Zstatus`` finds a converter registered as ``Zstatus`` only.
 - A type name made of several words is cut at its first word: ``$*::double precision`` raises ``No converter registered for type 'double'``, and ``$*::timestamp with time zone`` is converted by the converter of ``timestamp``. Use the one-word names (``float8``, ``timestamptz``, ``varchar``).
-- Quotes are removed from the name to find its converter: ``$*::"STATUS"`` looks for a converter registered as ``STATUS``. The query itself is sent unchanged.
 - A nested PHP array is a sub-array whatever the number of ``[]`` (``$*::int4[]`` takes ``[[1, 2], [3, 4]]``), except for elements whose value is a PHP array (``jsonb``, ``hstore``, ``ltree``, composite types): give them as many ``[]`` as the data has levels (``$*::jsonb[][]``).
 
 Adding custom poolers and clients

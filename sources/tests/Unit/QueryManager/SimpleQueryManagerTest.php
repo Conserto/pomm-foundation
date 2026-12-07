@@ -14,6 +14,8 @@ namespace PommProject\Foundation\Tests\Unit\QueryManager;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
+use PommProject\Foundation\Converter\ConverterPooler;
+use PommProject\Foundation\Converter\PgEnum;
 use PommProject\Foundation\Converter\Type\Circle;
 use PommProject\Foundation\Exception\ConverterException;
 use PommProject\Foundation\Exception\FoundationException;
@@ -22,6 +24,7 @@ use PommProject\Foundation\Listener\Listener;
 use PommProject\Foundation\QueryManager\SimpleQueryManager;
 use PommProject\Foundation\Session\Session;
 use PommProject\Foundation\Tester\FoundationSessionTestCase;
+use PommProject\Foundation\Tests\Fixture\DumbConverter;
 use PommProject\Foundation\Tests\Fixture\Enum\BackedEnum;
 use PommProject\Foundation\Tests\Fixture\Enum\IntBackedEnum;
 use PommProject\Foundation\Tests\Fixture\Enum\UnitEnum as TestUnitEnum;
@@ -259,6 +262,73 @@ final class SimpleQueryManagerTest extends FoundationSessionTestCase
         $row = $unitIterator->current();
         self::assertNotNull($row);
         self::assertSame(TestUnitEnum::Active->name, $row['v']);
+    }
+
+    /**
+     * The type of a $* parameter is read as PostgreSQL reads it: INT4 is int4, Status the type status, whose converter
+     * wins over one registered as Status, and a quoted part is read whole. A type only the 5.0 reading has a converter
+     * for is still converted by it.
+     *
+     * @throws FoundationException|SqlException
+     */
+    public function testParameterTypeAsPostgresqlReadsIt(): void
+    {
+        $session = $this->buildSession();
+        $session->getConnection()->executeAnonymousQuery(
+            "create type pg_temp.status as enum ('a'); create type pg_temp.zstatus as enum ('a'); "
+            . "create type pg_temp.\"my.type\" as enum ('a')"
+        );
+        $converterPooler = $session->getPoolerForType('converter');
+        self::assertInstanceOf(ConverterPooler::class, $converterPooler);
+        $converterPooler->getConverterHolder()
+            ->registerConverter('Status', new PgEnum(BackedEnum::class), ['status', 'Zstatus', 'pg_temp."my.type"'])
+            ->registerConverter('Dumb', new DumbConverter(), ['Status']);
+        $queryManager = $this->getQueryManager($session);
+
+        self::assertSame(['v' => 1], $queryManager->query('select $*::INT4 as v', [1])->current());
+        // DumbConverter sends null for an enum case.
+        self::assertSame(['v' => 'a'], $queryManager->query('select $*::Status::text as v', [BackedEnum::A])->current());
+        self::assertSame(['v' => 'a'], $queryManager->query('select $*::Zstatus::text as v', [BackedEnum::A])->current());
+        self::assertSame(
+            ['v' => 'a'],
+            $queryManager->query('select $*::pg_temp."my.type"::text as v', [BackedEnum::A])->current()
+        );
+    }
+
+    /**
+     * The converter is given the type as PostgreSQL reads it, quotes included.
+     *
+     * @throws FoundationException|SqlException
+     */
+    public function testParameterTypeGivenToTheConverter(): void
+    {
+        $session = $this->buildSession();
+        $session->getConnection()->executeAnonymousQuery(
+            "create type pg_temp.\"Status\" as enum ('a'); create type pg_temp.\"my.type\" as enum ('a')"
+        );
+        $converter = new class () extends DumbConverter {
+            /** @var list<string> */
+            public array $types = [];
+
+            #[\Override]
+            public function toPgStandardFormat(mixed $data, string $type, Session $session): ?string
+            {
+                $this->types[] = $type;
+
+                return parent::toPgStandardFormat($data, $type, $session);
+            }
+        };
+        $converterPooler = $session->getPoolerForType('converter');
+        self::assertInstanceOf(ConverterPooler::class, $converterPooler);
+        $converterPooler->getConverterHolder()->registerConverter('Recorder', $converter, ['Status', 'pg_temp."my.type"']);
+
+        self::assertSame(
+            ['s' => 'a', 'm' => 'a'],
+            $this->getQueryManager($session)
+                ->query('select $*::"Status"::text as s, $*::PG_TEMP."my.type"::text as m', ['a', 'a'])
+                ->current()
+        );
+        self::assertSame(['"Status"', 'pg_temp."my.type"'], $converter->types);
     }
 
     protected function initializeSession(Session $session): void

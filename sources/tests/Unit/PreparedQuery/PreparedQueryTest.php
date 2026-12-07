@@ -14,6 +14,7 @@ namespace PommProject\Foundation\Tests\Unit\PreparedQuery;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
+use PommProject\Foundation\Converter\ConverterPooler;
 use PommProject\Foundation\Converter\Type\Circle;
 use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\ConverterException;
@@ -22,6 +23,7 @@ use PommProject\Foundation\Exception\SqlException;
 use PommProject\Foundation\PreparedQuery\PreparedQuery;
 use PommProject\Foundation\Session\Session;
 use PommProject\Foundation\Tester\FoundationSessionTestCase;
+use PommProject\Foundation\Tests\Fixture\DumbConverter;
 use PommProject\Foundation\Tests\Fixture\Enum\BackedEnum;
 use PommProject\Foundation\Tests\Fixture\Enum\IntBackedEnum;
 use PommProject\Foundation\Tests\Fixture\Enum\UnitEnum as TestUnitEnum;
@@ -151,6 +153,54 @@ final class PreparedQueryTest extends FoundationSessionTestCase
         self::assertStringStartsWith("Parameter 1 is not converted by Pomm (only \$*::type parameters are) and was given a value of type bool, sent as ''", $notices[1]);
         self::assertStringStartsWith('Parameter 2 is not converted by Pomm (only $*::type parameters are) and was given a value of type float', $notices[2]);
         self::assertStringStartsWith('Parameter 1 is not converted by Pomm (only $*::type parameters are) and was given a value of type float', $notices[3]);
+    }
+
+    /**
+     * The type of a $* parameter is read as PostgreSQL reads it: INT4 is int4, whose converter is used.
+     *
+     * @throws FoundationException
+     */
+    public function testParameterTypeAsPostgresqlReadsIt(): void
+    {
+        $session = $this->buildSession();
+        $query = new PreparedQuery('select $*::INT4 as v');
+        $session->registerClient($query);
+
+        self::assertSame(['v' => '1'], $query->execute([1])->fetchRow(0));
+    }
+
+    /**
+     * The converter is given the type as PostgreSQL reads it, quotes included, or as 5.0 read it when only that name
+     * has a converter.
+     *
+     * @throws FoundationException
+     */
+    public function testParameterTypeGivenToTheConverter(): void
+    {
+        $session = $this->buildSession();
+        $session->getConnection()->executeAnonymousQuery(
+            "create type pg_temp.\"Status\" as enum ('a'); create type pg_temp.zstatus as enum ('a')"
+        );
+        $converter = new class () extends DumbConverter {
+            /** @var list<string> */
+            public array $types = [];
+
+            #[\Override]
+            public function toPgStandardFormat(mixed $data, string $type, Session $session): ?string
+            {
+                $this->types[] = $type;
+
+                return parent::toPgStandardFormat($data, $type, $session);
+            }
+        };
+        $converterPooler = $session->getPoolerForType('converter');
+        self::assertInstanceOf(ConverterPooler::class, $converterPooler);
+        $converterPooler->getConverterHolder()->registerConverter('Recorder', $converter, ['Status', 'Zstatus']);
+        $query = new PreparedQuery('select $*::"Status"::text as s, $*::Zstatus::text as z');
+        $session->registerClient($query);
+
+        self::assertSame(['s' => 'a', 'z' => 'a'], $query->execute(['a', 'a'])->fetchRow(0));
+        self::assertSame(['"Status"', 'Zstatus'], $converter->types);
     }
 
     /**
