@@ -17,6 +17,7 @@ It also changes the library itself. Read the sections that match what your appli
 - `ResultHandler::fieldExist()` looks up the exact field name (section 17).
 - Since 5.1.0, `Inspector::getTypeEnumValues()` returns an empty array for an enum without label (section 18).
 - Since 5.1.0, `Inspector::getPrimaryKey()` gives the key columns in the order the key declares them (section 19).
+- Since 5.1.0, the `Inspector` reports type names that read back as the same type (section 20).
 
 ## 1. Update your test base classes
 
@@ -283,3 +284,16 @@ Since 5.1.0, an enum created without label (`create type e as enum ()`) gives `[
 Since 5.1.0, the columns come in the order the primary key declares them, which is also the order of the key's index. They came in reverse column order: for `primary key (with_complex_pk_id, another_id)` on columns declared in that order, it gave `['another_id', 'with_complex_pk_id']` and now gives `['with_complex_pk_id', 'another_id']`. Columns the key `INCLUDE`s are still left out.
 
 Code relying on the old order, such as code generated from it or tests comparing it, must follow the new one. Code using the list as a set of names, or as keys to look values up, is not affected.
+
+## 20. The `Inspector` reports type names that read back as the same type
+
+Since 5.1.0, `getTableFieldInformation()` (`type`), `getCompositeInformation()` (`type`) and `getTypeCategory()` (`name`, which 5.0 never gave, as the method failed on every call) report a type name in one form, which `PgTypeName::quote()` writes in SQL as the same type (a pseudo-type such as `any` aside: no value has it) and `PgArray::getSubType()` reads as an array only when it is one:
+
+- The array of a type outside `pg_catalog` is reported `schema.type[]`, not `schema._type`, which `PgArray` did not read as an array. The arrays of `pg_catalog` keep their name (`_int4`), but that of `"char"` (see below).
+- `getCompositeInformation()` qualifies a type outside `pg_catalog` by its schema (`public.my_type`, not `my_type`), as `getTableFieldInformation()` does.
+- A schema or type name holding a dot, a double quote, an ASCII space or control character, or one of `'():;,[]` is quoted, its double quotes doubled (`public."my.type"`): such a name could not be split back. A schema starting with `_` is quoted too (`"_private".my_type`), as `getSubType()` read `_private.my_type` as an array. No other schema or type part is quoted (`public.MyType`).
+- PostgreSQL's internal `"char"` type is reported `"char"` (its array `"char"[]`), not `char`, which written in SQL is `character(1)` (`bpchar`).
+
+Code comparing these names, or using them to look up a converter, must expect the new ones: a converter registered under `schema._type`, under an unqualified composite field type or under a name now quoted (`public.my.type` for `public."my.type"`) is no longer found: register a converter under the name as the `Inspector` reports it, quoted parts included (section 14 applies to names without schema). No built-in converter is registered under `"char"`: register `PgString` under it to write such a field, as section 14 does for `"STATUS"`.
+
+Code that turned `schema._type` into `schema.type[]`, as the model manager's structure generator does, must no longer rewrite a name qualified by its schema: it would turn `public._a[]`, the array of `public._a`, into `public.a[][]`. Only the arrays of `pg_catalog` are still reported by their name (`_int4`, but `"char"[]`).

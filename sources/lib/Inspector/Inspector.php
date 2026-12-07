@@ -132,7 +132,8 @@ class Inspector extends Client
 
     /**
      * Get table's field information, in column order: an empty iterator when the relation has no field or does not
-     * exist. default is the default expression, or the generation expression of a generated column, as SQL text.
+     * exist. type is the type name, as getTypeCategory() gives it. default is the default expression, or the
+     * generation expression of a generated column, as SQL text.
      *
      * @throws FoundationException
      *
@@ -140,13 +141,11 @@ class Inspector extends Client
      */
     public function getTableFieldInformation(int $oid): ConvertedResultIterator
     {
+        $type = $this->typeNameSql('typ.oid');
         $sql = <<<SQL
             select
                 att.attname      as "name",
-                case
-                    when name.nspname = 'pg_catalog' then typ.typname
-                    else pg_catalog.format('%s.%s', name.nspname, typ.typname)
-                end as "type",
+                {$type} as "type",
                 pg_catalog.pg_get_expr(def.adbin, def.adrelid) as "default",
                 att.attnotnull   as "is_notnull",
                 dsc.description  as "comment",
@@ -160,7 +159,6 @@ class Inspector extends Client
                     cla.oid = dsc.objoid and dsc.classoid = 'pg_catalog.pg_class'::regclass and att.attnum = dsc.objsubid
                 left join pg_catalog.pg_attrdef def     on att.attrelid = def.adrelid and att.attnum = def.adnum
                 left join pg_catalog.pg_index ind       on cla.oid = ind.indrelid and ind.indisprimary
-                left join pg_catalog.pg_namespace name  on typ.typnamespace = name.oid
             where
             :condition
             order by
@@ -340,8 +338,11 @@ class Inspector extends Client
     }
 
     /**
-     * Get type category: the type name, as getTableFieldInformation() reports it (int4, inspector_test.someone, its
-     * parts unquoted), and its typcategory (N).
+     * Get type category, and the type name. A type of pg_catalog is named as PostgreSQL does (int4, _int4 for its
+     * array), but "char" ("char", "char"[]); another type by its schema and name (public.my_type), and its array by
+     * the element type and [] (public.my_type[]). A part PgTypeName could not read unquoted is quoted
+     * (public."my.type"), as a schema starting with '_' ("_private".my_type). Write the name in SQL with
+     * PgTypeName::quote(); PgArray::getSubType() gives the element type of an array.
      *
      * @throws FoundationException
      *
@@ -349,16 +350,13 @@ class Inspector extends Client
      */
     public function getTypeCategory(int $oid): ?array
     {
+        $type = $this->typeNameSql('t.oid');
         $sql = <<<SQL
             select
-                case
-                    when n.nspname = 'pg_catalog' then t.typname
-                    else pg_catalog.format('%s.%s', n.nspname, t.typname)
-                end as "name",
+                {$type} as "name",
                 t.typcategory as "category"
             from
                 pg_catalog.pg_type t
-                    join pg_catalog.pg_namespace n on n.oid = t.typnamespace
             where
                 :condition
             SQL;
@@ -404,8 +402,8 @@ class Inspector extends Client
     }
 
     /**
-     * Return the structure of a composite row, its fields in order, a dropped field left out. A domain is resolved to
-     * its base type, through every level.
+     * Return the structure of a composite row, its fields in order, a dropped field left out: their names, and type
+     * names as getTypeCategory() gives them. A domain is resolved to its base type, through every level.
      *
      * @throws FoundationException
      *
@@ -413,10 +411,11 @@ class Inspector extends Client
      */
     public function getCompositeInformation(int $oid): ConvertedResultIterator
     {
+        $type = $this->typeNameSql('t.oid');
         $sql = self::BASE_TYPE_CTE . "\n" . <<<SQL
             select
                 a.attname as "name",
-                t.typname as "type"
+                {$type} as "type"
             from
                 base_type b
                     join pg_catalog.pg_class c      on b.typrelid = c.oid
@@ -450,6 +449,63 @@ class Inspector extends Client
         }
 
         return $row['server_version'];
+    }
+
+    /**
+     * The SQL expression giving the name of the type whose oid the SQL expression $oid gives (a column of the query,
+     * never a value), in a form PgTypeName::quote() and PgArray::getSubType() read back (but a pseudo-type, any,
+     * which no value has):
+     *
+     * - a type of pg_catalog by its name (int4, _int4 for its array), but "char", which written char is character(1):
+     *   "char", and its array "char"[];
+     * - another type qualified by its schema (public.my_type), and its array by its element type and []
+     *   (public.my_type[]): an array is the type its element type names as its array type, not any type with an
+     *   element type (point);
+     * - a schema or type name holding a dot, a double quote, an ASCII space or control character, or one of '():;,[]
+     *   quoted, its double quotes doubled (public."my.type"); a schema starting with '_', which getSubType() would read
+     *   as an array, quoted too ("_private".my_type). No other part is quoted (public.MyType).
+     *
+     * $oid must not use the aliases of the expression (typename_*).
+     */
+    private function typeNameSql(string $oid): string
+    {
+        // The characters PgTypeName does not read in an unquoted part; E'' reads \x01 the same whatever
+        // standard_conforming_strings.
+        $sql = <<<'SQL'
+            (select
+                case
+                    when typename_schema.nspname = 'pg_catalog' and typename_base.oid <> 'pg_catalog."char"'::regtype
+                    then typename_type.typname
+                    else
+                        case
+                            when typename_base.oid = 'pg_catalog."char"'::regtype then '"char"'
+                            else
+                                case
+                                    when typename_schema.nspname ~ E'^_|[]["''.():;,\x01-\x20\x7f]'
+                                    then '"' || pg_catalog.replace(typename_schema.nspname, '"', '""') || '"'
+                                    else typename_schema.nspname
+                                end
+                                || '.'
+                                || case
+                                    when typename_base.typname ~ E'[]["''.():;,\x01-\x20\x7f]'
+                                    then '"' || pg_catalog.replace(typename_base.typname, '"', '""') || '"'
+                                    else typename_base.typname
+                                end
+                        end
+                        || case when typename_base.oid = typename_type.oid then '' else '[]' end
+                end
+            from
+                pg_catalog.pg_type typename_type
+                    left join pg_catalog.pg_type typename_element on
+                        typename_element.oid = typename_type.typelem and typename_element.typarray = typename_type.oid
+                    join pg_catalog.pg_type typename_base on
+                        typename_base.oid = coalesce(typename_element.oid, typename_type.oid)
+                    join pg_catalog.pg_namespace typename_schema on typename_schema.oid = typename_base.typnamespace
+            where
+                typename_type.oid = :oid)
+            SQL;
+
+        return strtr($sql, [':oid' => $oid]);
     }
 
     /**
