@@ -241,7 +241,7 @@ final class InspectorTest extends FoundationSessionTestCase
 
     /**
      * The labels in their declared order, a label added before another included, whatever the order PostgreSQL stores
-     * them in.
+     * them in; an empty array for an enum without label, null for another type.
      *
      * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
      */
@@ -263,6 +263,13 @@ final class InspectorTest extends FoundationSessionTestCase
             ['diamond', 'platinum', 'gold', 'silver', 'bronze', 'aluminium'],
             $inspector->getTypeEnumValues($type['oid'])
         );
+
+        // An enum without label, which PostgreSQL allows, is told apart from a type that is no enum.
+        $this->getSession()->getConnection()->executeAnonymousQuery('create type inspector_test.no_label as enum ()');
+        $empty = $inspector->getTypeInformation('no_label', 'inspector_test');
+        self::assertNotNull($empty);
+        self::assertSame([], $inspector->getTypeEnumValues($empty['oid']));
+        self::assertNull($inspector->getTypeEnumValues(23), 'int4 is no enum');
     }
 
     /**

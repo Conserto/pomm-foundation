@@ -9,6 +9,7 @@
  * Fix Inspector::getTypeCategory(), which failed on every call: it gives the type name as getTableFieldInformation() (int4, schema.type)
  * Inspector::getTypeEnumValues() gives the labels in their declared order, and getCompositeInformation() the fields in order
  * Inspector::getTypeInformation() without schema gives the type the search_path finds, not any type of that name
+ * BC BREAK - Inspector::getTypeEnumValues() returns [] for an enum without label, not null as for a type that is no enum. See UPGRADE-5.0.md
 
 == VERSION 5.0.0
 

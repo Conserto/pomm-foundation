@@ -15,6 +15,7 @@ It also changes the library itself. Read the sections that match what your appli
 - Some converters need an open connection to write a value (section 15).
 - `Inspector::getTableFieldInformation()` declares that it never returns null (section 16).
 - `ResultHandler::fieldExist()` looks up the exact field name (section 17).
+- Since 5.1.0, `Inspector::getTypeEnumValues()` returns an empty array for an enum without label (section 18).
 
 ## 1. Update your test base classes
 
@@ -271,3 +272,7 @@ It always returned an iterator, empty when the relation has no field or does not
 - A value that cannot be a name (an array, an object that is not `Stringable`) gives `false` instead of a `TypeError`.
 
 A field whose name holds a double quote (`a"b`) can now be read by its name. Code that worked around it by giving the quote doubled (`getFieldType('a""b')`) must give the name as the result reports it.
+
+## 18. `Inspector::getTypeEnumValues()` returns an empty array for an enum without label
+
+Since 5.1.0, an enum created without label (`create type e as enum ()`) gives `[]`, not `null`: `null` now only means the oid is no enum or no type. Code using `null` to detect an empty enum must test `=== []`.
