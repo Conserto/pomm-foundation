@@ -193,6 +193,31 @@ final class PgTimestampTest extends BaseConverterTestCase
     }
 
     /**
+     * A time with time zone keeps the offset seconds it is written with, as a parameter or a literal, and is read
+     * back with them.
+     *
+     * @throws FoundationException
+     */
+    public function testWritesOffsetSecondsToTimeWithTimeZone(): void
+    {
+        $session = $this->buildSession();
+        $date = new \DateTimeImmutable('1900-01-01 12:34:56.5', new \DateTimeZone('Europe/Paris'));
+
+        $fromParameter = $session->getQueryManager()
+            ->query('select $*::timetz::text as v, $*::timetz as t', [$date, $date])
+            ->current();
+        self::assertSame('12:34:56.5+00:09:21', $fromParameter['v'] ?? null);
+        self::assertInstanceOf(\DateTime::class, $fromParameter['t']);
+        self::assertSame(561, $fromParameter['t']->getOffset());
+        self::assertSame('12:34:56.500000', $fromParameter['t']->format('H:i:s.u'));
+
+        $fromLiteral = $session->getQueryManager()
+            ->query(sprintf('select %s::text as v', new PgTimestamp()->toPg($date, 'timetz', $session)))
+            ->current()['v'] ?? null;
+        self::assertSame('12:34:56.5+00:09:21', $fromLiteral);
+    }
+
+    /**
      * A time zone with a local mean time offset ('+00:09:21' in Europe/Paris until 1911): a timestamptz read from
      * PostgreSQL is written back as the same instant, not 21 seconds off.
      *
