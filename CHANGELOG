@@ -14,6 +14,8 @@
  * Inspector queries call the pg_catalog functions, not functions of the same name in a schema the search_path puts first
  * Inspector::getTypeInformation() without schema no longer returns a temporary type of another session
  * Inspector::getTypeEnumValues() and getCompositeInformation() resolve a domain, even over a domain, to its enum or composite type
+ * A converter is also found under its type name quoted ("Status" for Status, "public"."my_type") or with or without pg_catalog
+ * PgFloat writes float4 / float8 with all their digits under another spelling too ("float8", pg_catalog."float8"), not 15
 
 == VERSION 5.0.0
 

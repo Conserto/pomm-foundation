@@ -12,9 +12,21 @@
 namespace PommProject\Foundation\Converter;
 
 use PommProject\Foundation\Exception\ConverterException;
+use PommProject\Foundation\Internal\TypeName;
 
 /**
  * Responsible for holding all converters associated with their corresponding types.
+ *
+ * A type is looked up as given first, then under another spelling of the registered name, taken as PostgreSQL reports
+ * it: a part quoted or not ("Status" finds Status, "public"."my_type" finds public.my_type) and the schema pg_catalog
+ * given or not (pg_catalog.int4 finds int4, and the reverse). Names are compared exactly otherwise, without case
+ * folding. This compares names, not types: an SQL alias registered (integer) is found as "integer" too, which
+ * PostgreSQL then refuses. When several spellings of a name are registered, the spelling given finds its own
+ * converter; another spelling finds the one registered last. A name holding, outside quotes, a space, a parenthesis
+ * or another character outside a name, or of more than two parts (character varying, numeric(10,2), a.b.c), is found
+ * as given only. Only addTypeToConverter() records the other spellings: a spelling a subclass writes directly into $types, and
+ * never passed to addTypeToConverter(), is found as given only; one it removes directly may leave the other spellings
+ * of the name not found.
  *
  * @copyright 2014 - 2015 Grégoire HUBERT
  * @author    Grégoire HUBERT
@@ -27,6 +39,9 @@ class ConverterHolder
 
     /** @var array<string, string> */
     protected array $types = [];
+
+    /** @var array<string, string> The type last registered by addTypeToConverter() for each TypeName key. */
+    private array $typesByKey = [];
 
     /**
      * Declare a converter and assign types to it.
@@ -114,6 +129,12 @@ class ConverterHolder
 
         $this->types[$type] = $name;
 
+        $key = TypeName::fromRegistered($type)?->key();
+
+        if ($key !== null) {
+            $this->typesByKey[$key] = $type;
+        }
+
         return $this;
     }
 
@@ -124,7 +145,10 @@ class ConverterHolder
      */
     public function getConverterForType(string $type): ConverterInterface
     {
-        if (!$this->hasType($type)) {
+        // hasType() first, as before: a subclass overriding it still decides which types are handled.
+        $registered = $this->hasType($type) ? $this->findType($type) : null;
+
+        if ($registered === null) {
             throw new ConverterException(
                 sprintf(
                     "No converters associated with type '%s'. Handled types are {%s}.",
@@ -134,13 +158,29 @@ class ConverterHolder
             );
         }
 
-        return $this->converters[$this->types[$type]];
+        return $this->converters[$this->types[$registered]];
     }
 
-    /** Does the type exist ? */
+    /**
+     * Does the type exist ? It may be registered under another spelling (see above): the name given is then not a key
+     * of $types nor of getTypesWithConverterName(), get its converter with getConverterForType().
+     */
     public function hasType(string $type): bool
     {
-        return isset($this->types[$type]);
+        return $this->findType($type) !== null;
+    }
+
+    /** The registered spelling of the type: the name given if registered, else the last spelling of the same type. */
+    private function findType(string $type): ?string
+    {
+        if (isset($this->types[$type])) {
+            return $type;
+        }
+
+        $key = TypeName::fromRegistered($type)?->key();
+        $registered = $key === null ? null : ($this->typesByKey[$key] ?? null);
+
+        return $registered !== null && isset($this->types[$registered]) ? $registered : null;
     }
 
     /**
