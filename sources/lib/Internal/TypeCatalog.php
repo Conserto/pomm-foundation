@@ -30,6 +30,10 @@ use PommProject\Foundation\Session\Connection;
  * (Connection::getTypeCatalogKey()): another connection to it costs no query, and databases of another name, host
  * name or port do not share it.
  *
+ * The catalog is read in the transaction of the connection that needs it, its changes not committed included: as with
+ * pg_field_type(), a type renamed in a transaction then rolled back keeps, until the catalog is read again, the name
+ * read in that transaction.
+ *
  * @internal not part of the public API, may change without notice
  */
 final class TypeCatalog
