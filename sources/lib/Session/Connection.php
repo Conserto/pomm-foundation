@@ -581,6 +581,22 @@ class Connection
     }
 
     /**
+     * A key for the database this connection is open on (its server host, port and database name), so that the
+     * connections to the same database share one catalog of its types. It is a hash, opaque: the key is kept for the
+     * whole request and may show up in a dump or a stack trace, where the server's address and the database name
+     * have no place.
+     *
+     * @internal for the type catalog of the query results, not part of the API: may change without notice
+     * @throws ConnectionException|FoundationException
+     */
+    public function getTypeCatalogKey(): string
+    {
+        $handler = $this->getHandler();
+
+        return hash('sha256', pg_host($handler) . "\0" . pg_port($handler) . "\0" . pg_dbname($handler));
+    }
+
+    /**
      * Set client encoding.
      *
      * @throws ConnectionException|FoundationException

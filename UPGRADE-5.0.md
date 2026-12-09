@@ -18,6 +18,7 @@ It also changes the library itself. Read the sections that match what your appli
 - Since 5.1.0, `Inspector::getTypeEnumValues()` returns an empty array for an enum without label (section 18).
 - Since 5.1.0, `Inspector::getPrimaryKey()` gives the key columns in the order the key declares them (section 19).
 - Since 5.1.0, the `Inspector` reports type names that read back as the same type (section 20).
+- Since 5.1.0, a result field is read with the converter registered for its type qualified by its schema (section 21).
 
 ## 1. Update your test base classes
 
@@ -297,3 +298,13 @@ Since 5.1.0, `getTableFieldInformation()` (`type`), `getCompositeInformation()` 
 Code comparing these names, or using them to look up a converter, must expect the new ones: a converter registered under `schema._type`, under an unqualified composite field type or under a name now quoted (`public.my.type` for `public."my.type"`) is no longer found: register a converter under the name as the `Inspector` reports it, quoted parts included (section 14 applies to names without schema). Looking up the converter of a `"char"` field needs no change: `PgString` is registered under `char`, the name of that type in `pg_type`, which the `ConverterHolder` finds under `"char"` too since 5.1.0 (section 14). A name `char` kept from 5.0, as in a generated structure, still writes `character(1)`: generate it again to get `"char"`.
 
 Code that turned `schema._type` into `schema.type[]`, as the model manager's structure generator does, must no longer rewrite a name qualified by its schema: it would turn `public._a[]`, the array of `public._a`, into `public.a[][]`. Only the arrays of `pg_catalog` are still reported by their name (`_int4`, but `"char"[]`).
+
+## 21. Result fields are read with the converter of their schema
+
+Since 5.1.0, a result field whose type is outside `pg_catalog` is read with the converter registered under its type name qualified by its schema, if there is one, however the name is spelled: as the Inspector reports it (`b.status`, `public."my.type"`, `"_private".my_type`) or with other parts quoted (`"b"."status"`, section 20). Else, as before, it is read with the one registered under its name alone (`status`). An array of it is read by the array converter as `"b"."status"[]` when its element type is registered qualified, else, as before, as `_status`. Types of the same name in two schemas (`a.status`, `b.status`) can now have their own converters: they used to share the one registered as `status`.
+
+- A type registered both ways with different converters is now read with the qualified one. To keep the former reading, register the same converter under both names. Foundation registers `public.citext` with `String`: a converter registered for `citext` alone must be registered for `public.citext` too.
+- The type given to the converter's `fromPg()`, and kept in `ConvertedResultIterator::$types`, is then the qualified name, both parts quoted (`"b"."status"`, `"b"."status"[]`).
+- The types of `pg_catalog` are still read by their name alone (`int4`, `_int4`).
+- `ConvertedResultIterator` reads the type of a field from its oid (`ResultHandler::getTypeOid()`), no longer through `ResultHandler::getFieldType()`, which is unchanged: a subclass overriding `getFieldType()` no longer changes the converter chosen. The `ConverterHolder` is asked the qualified name first (`hasType('"b"."status"')`): a subclass whose `hasType()` answers for any name now gets that name, not the name alone.
+- The types are read from `pg_type` once per database and request (or process, for a worker or a command), where `pg_field_type()` read them once for all databases: a request using several databases makes one query more for each other one. As with `pg_field_type()`, they are read again for a type created since: a type renamed or moved to another schema (`ALTER TYPE`) keeps its former name until then.

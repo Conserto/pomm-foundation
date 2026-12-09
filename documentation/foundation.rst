@@ -388,7 +388,7 @@ This way, it is possible to add custom converters or converters for database spe
 
 Every PostgreSQL enum type needs a registered converter, otherwise reading it raises a ``ConverterException`` (``No converter registered for type 'status'.``). Register it with ``String`` to read its labels as strings, or map it to a PHP enum with ``PgEnum``: a label maps to the case with the same value for a backed enum, to the case with the same name for a pure enum. Arrays of the type (``status[]``) are then handled automatically. When writing, ``PgEnum`` accepts a case of the enum or its raw value (backing value or case name), so code that writes raw values keeps working once the converter is registered. An unknown label or value raises a ``ConverterException``.
 
-Declare the type both with and without its schema: query results give the type name without schema (``status``), while model structures may use the qualified name (``public.status``):
+Declare the type with its schema, as the Inspector reports it (``public.status``): model structures use that name, and query results look it up first, under any spelling (``"public".status``), then the name without schema (``status``), so that types of the same name in two schemas can have their own converters. Declare it without schema too for the code that gives it so, such as a ``$*::status`` query parameter:
 
 .. code:: php
 
@@ -408,7 +408,7 @@ Declare the type both with and without its schema: query results give the type n
 
 Array types are handled by ``PgArray``:
 
-- A type name ending with ``[]`` or starting with ``_`` (PostgreSQL's name of an array type, ``_int4``) is given to the array converter: a type of your own whose name starts with ``_`` cannot have its own converter.
+- A type name ending with ``[]`` or starting with ``_`` (PostgreSQL's name of an array type, ``_int4``) is given to the array converter: a type of your own whose name starts with ``_`` can have its own converter only registered with its schema (``public._priv``), and a type under a schema whose name starts with ``_`` only registered with that schema quoted (``"_private".my_type``), as the Inspector reports it. Query results find it under the unquoted spelling too, but the converters read ``_private.my_type`` as an array where they are given that name (query parameters, model structures).
 - A converter client obtained for an array type (``status[]``) must be given the type explicitly, to read or to write: without it, it raises a ``ConverterException`` for any array holding values.
 - Elements are separated by ``,``, or by ``;`` for ``box`` and a domain converted by ``PgBox``, as PostgreSQL does. A base type declared with another ``DELIMITER`` is not supported.
 

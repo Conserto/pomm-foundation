@@ -12,7 +12,9 @@
 namespace PommProject\Foundation;
 
 use PommProject\Foundation\Converter\ConverterClient;
+use PommProject\Foundation\Converter\ConverterPooler;
 use PommProject\Foundation\Exception\FoundationException;
+use PommProject\Foundation\Internal\TypeCatalog;
 use PommProject\Foundation\Session\ResultHandler;
 use PommProject\Foundation\Session\Session as BaseSession;
 
@@ -55,18 +57,31 @@ class ConvertedResultIterator extends ResultIterator
     }
 
     /**
-     * Get the result types from the result handler.
+     * Get the result types from the result handler. A field is read as its type qualified by its schema, both parts
+     * quoted ("b"."status"), when a converter is registered under any spelling of that name (b.status, "b".status),
+     * else as its type name without schema (status), as it always was; an array, as "b"."status"[] when its element
+     * type is so registered, else as its name (_status). The types of pg_catalog are read without schema (int4,
+     * _int4). A name given to several fields is read as the first one's type.
+     *
      * @throws FoundationException
      *
      * @return ResultIterator<T>
      */
     protected function initTypes(): ResultIterator
     {
-        foreach ($this->result->getFieldNames() as $name) {
-            $type = $this->result->getFieldType($name);
+        /** @var array<string, ?int> $oids field name => type oid */
+        $oids = [];
 
-            $type ??= 'text';
+        foreach ($this->result->getFieldNames() as $number => $name) {
+            if (!array_key_exists($name, $oids)) {
+                $oids[$name] = $this->result->getTypeOid($number);
+            }
+        }
 
+        $types = TypeCatalog::getTypes($this->session->getConnection(), array_values(array_filter($oids, is_int(...))));
+
+        foreach ($oids as $name => $oid) {
+            $type = $oid === null ? 'text' : $this->typeName($types[$oid]);
             $this->types[$name] = $type;
 
             /** @var ConverterClient $converter */
@@ -75,6 +90,46 @@ class ConvertedResultIterator extends ResultIterator
         }
 
         return $this;
+    }
+
+    /**
+     * The name of a type qualified by its schema, both parts quoted ("b"."status"), or for an array the name of its
+     * element type so qualified followed by [] ("b"."status"[]), when a converter is registered for that qualified
+     * name, however spelled; else the type name as pg_field_type() gives it (status, _status), the type 'unknown' as
+     * text. Quoted, the name reads back as its two parts whatever they hold (a dot, a leading '_').
+     *
+     * @param array{schema: string, name: string, element: ?array{schema: string, name: string}} $type
+     * @throws FoundationException
+     */
+    private function typeName(array $type): string
+    {
+        $qualified = $type['element'] ?? $type;
+
+        if ($qualified['schema'] !== 'pg_catalog') {
+            $name = sprintf(
+                '"%s"."%s"',
+                str_replace('"', '""', $qualified['schema']),
+                str_replace('"', '""', $qualified['name'])
+            );
+
+            if ($this->hasConverter($name)) {
+                return $type['element'] === null ? $name : $name . '[]';
+            }
+        }
+
+        return $type['name'] === 'unknown' ? 'text' : $type['name'];
+    }
+
+    /**
+     * Is a converter registered for this type name?
+     *
+     * @throws FoundationException
+     */
+    private function hasConverter(string $type): bool
+    {
+        $pooler = $this->session->getPoolerForType('converter');
+
+        return $pooler instanceof ConverterPooler && $pooler->getConverterHolder()->hasType($type);
     }
 
     /**

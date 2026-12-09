@@ -583,6 +583,27 @@ final class ConnectionTest extends TestCase
     /**
      * @throws FoundationException
      */
+    public function testTypeCatalogKey(): void
+    {
+        $connection = $this->getConnection();
+        $key = $connection->getTypeCatalogKey();
+
+        // Opaque: no host, port or database name.
+        self::assertMatchesRegularExpression('/^[0-9a-f]{64}\z/', $key);
+        // The same for every connection to the database.
+        self::assertSame($key, $this->getConnection()->getTypeCatalogKey());
+        // Made of the server's host and port and the database name.
+        $handler = new \ReflectionProperty(Connection::class, 'handler')->getValue($connection);
+        self::assertInstanceOf(\PgSql\Connection::class, $handler);
+        self::assertSame(
+            hash('sha256', pg_host($handler) . "\0" . pg_port($handler) . "\0" . pg_dbname($handler)),
+            $key
+        );
+    }
+
+    /**
+     * @throws FoundationException
+     */
     public function testFreedResultHandler(): void
     {
         $result = $this->getConnection()->executeAnonymousQuery('select 1');

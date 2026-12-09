@@ -18,6 +18,9 @@
  * PgFloat writes float4 / float8 with all their digits under another spelling too ("float8", pg_catalog."float8"), not 15
  * BC BREAK - Inspector type names read back: schema.type[] for a user array, qualified composite fields, "char", quoted parts. See UPGRADE-5.0.md
  * Fix PgArray reading a type name with a line break: public."a<LF>b"[] is an array, int4[]<LF> is not
+ * BC BREAK - Read a result field with the converter of its type qualified by its schema (b.status) if registered, else bare. See UPGRADE-5.0.md
+ * A result field of a type dropped before the catalog read it raises a FoundationException: PHP crashed reading its type
+ * A request using several databases reads the type catalog once for each, one query more for each other database
 
 == VERSION 5.0.0
 
