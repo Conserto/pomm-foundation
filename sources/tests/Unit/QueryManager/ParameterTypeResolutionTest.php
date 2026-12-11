@@ -531,7 +531,8 @@ final class ParameterTypeResolutionTest extends FoundationSessionTestCase
 
     /**
      * A converter client registered in the session under PostgreSQL's reading counts as a converter for it, though the
-     * ConverterHolder has none: PostgreSQL is not asked, the type is read as before.
+     * ConverterHolder has none: PostgreSQL is not asked, and its reading is given, the type the query finds the client
+     * under (bigint for BIGINT, which has none).
      *
      * @throws FoundationException|\ReflectionException
      */
@@ -542,10 +543,11 @@ final class ParameterTypeResolutionTest extends FoundationSessionTestCase
         $session->registerClient(new ConverterClient('bigint', new PgString()));
 
         $statements = $this->statements($session, function () use ($session): void {
-            self::assertSame(['BIGINT'], $this->parser($session)->getParametersType('select $*::BIGINT'));
+            self::assertSame(['bigint'], $this->parser($session)->getParametersType('select $*::BIGINT'));
         });
 
         self::assertSame([], $statements);
+        self::assertSame(['v' => 5], $session->getQueryManager()->query('select $*::BIGINT as v', [5])->current());
     }
 
     /**

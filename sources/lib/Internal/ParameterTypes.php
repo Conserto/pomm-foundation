@@ -144,20 +144,24 @@ final class ParameterTypes
                     $holderRead = true;
                 }
 
-                $reading = $type;
-
-                if ($type !== $former) {
-                    $type = $holder === null || $holder->hasType(self::elementType($type)) ? $type : $former;
-                }
-
                 // Without ConverterPooler, the converters are not known: PostgreSQL's reading is taken, as is.
                 if ($holder !== null && $current !== null) {
-                    $converted = self::hasConverter($current, $type) || $reading !== $type && self::hasConverter($current, $reading);
+                    // PostgreSQL's reading if the pooler gives a converter for it, a client registered in the session
+                    // included (the type the query finds it under), else 5.0's.
+                    $converted = self::hasConverter($current, $type);
+
+                    if (!$converted && $type !== $former) {
+                        $type = $former;
+                        $converted = self::hasConverter($current, $type);
+                    }
 
                     // A type marked as going on after its first word (<incomplete>) is asked even with a converter.
                     if (!$converted || $match['incomplete'][0] !== null) {
                         $type = self::find($sql, $match[0][1] + 4, $converted ? strlen($match[0][0] ?? '') - 4 : 0, $current, $found) ?? $type;
                     }
+                } elseif ($holder !== null && $type !== $former && !$holder->hasType(self::elementType($type))) {
+                    // Without session, the ConverterHolder alone is known.
+                    $type = $former;
                 }
             }
 
