@@ -13,6 +13,8 @@
 namespace PommProject\Foundation\Tests\Unit\Inspector;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PommProject\Foundation\Converter\PgArray;
+use PommProject\Foundation\Converter\PgTypeName;
 use PommProject\Foundation\Exception\ConnectionException;
 use PommProject\Foundation\Exception\FoundationException;
 use PommProject\Foundation\Exception\SqlException;
@@ -87,7 +89,7 @@ final class InspectorTest extends FoundationSessionTestCase
         $simpleInfo = $this->getInspector()
             ->getTableFieldInformation($this->getTableOid('with_simple_pk'));
         self::assertSame(
-            ['int4', 'inspector_test._someone', '_timestamptz'],
+            ['int4', 'inspector_test.someone[]', '_timestamptz'],
             $simpleInfo->slice('type')
         );
     }
@@ -117,6 +119,112 @@ final class InspectorTest extends FoundationSessionTestCase
     public function testGetTableFieldInformationOfUnknownRelation(): void
     {
         self::assertTrue($this->getInspector()->getTableFieldInformation(0)->isEmpty());
+    }
+
+    /**
+     * getTableFieldInformation(), getCompositeInformation() and getTypeCategory() report a type name that
+     * PgTypeName::quote() writes back as the same type, and PgArray::getSubType() reads as an array only when it is
+     * one.
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    public function testTypeNames(): void
+    {
+        $connection = $this->getSession()->getConnection();
+        $schemas = [];
+
+        try {
+            // SQL type => reported name, and the element type getSubType() gives for an array (null: not an array).
+            $types = [
+                'int4' => ['int4', null],
+                'int4[]' => ['_int4', 'int4'],
+                'name' => ['name', null],
+                'char' => ['bpchar', null],
+                '"char"' => ['"char"', null],
+                '"char"[]' => ['"char"[]', '"char"'],
+                'inspector_test.someone' => ['inspector_test.someone', null],
+                'inspector_test.someone[]' => ['inspector_test.someone[]', 'inspector_test.someone'],
+            ];
+            $addDomain = static function (
+                string $schema,
+                string $name,
+                string $baseType = 'int4',
+            ) use (
+                $connection,
+                &$schemas,
+            ): string {
+                $sqlType = sprintf(
+                    '%s.%s',
+                    $connection->escapeIdentifier($schema),
+                    $connection->escapeIdentifier($name)
+                );
+
+                if ($schema !== 'inspector_test' && !in_array($schema, $schemas, true)) {
+                    // Dropped first, in case an interrupted run left it.
+                    $connection->executeAnonymousQuery(sprintf(
+                        'drop schema if exists %1$s cascade; create schema %1$s',
+                        $connection->escapeIdentifier($schema)
+                    ));
+                    $schemas[] = $schema;
+                }
+
+                $connection->executeAnonymousQuery(sprintf('create domain %s as %s', $sqlType, $baseType));
+
+                return $sqlType;
+            };
+
+            // A domain over an array is not an array.
+            $sqlType = $addDomain('inspector_test', 'int_list', 'int4[]');
+            $types[$sqlType] = ['inspector_test.int_list', null];
+            $types["{$sqlType}[]"] = ['inspector_test.int_list[]', 'inspector_test.int_list'];
+
+            // A schema starting with '_' is quoted, not to be read as an array.
+            $sqlType = $addDomain('_inspector_test', 'my_type');
+            $types[$sqlType] = ['"_inspector_test".my_type', null];
+            $types["{$sqlType}[]"] = ['"_inspector_test".my_type[]', '"_inspector_test".my_type'];
+
+            // A part holding a character PgTypeName does not read unquoted is quoted, its double quotes doubled.
+            $characters = ['.', '"', ' ', "\t", "\n", "\x01", "\x7F", "'", '(', ')', ':', ';', ',', '[', ']'];
+
+            foreach ($characters as $character) {
+                $quoted = sprintf('"a%sb"', str_replace('"', '""', $character));
+
+                $sqlType = $addDomain('inspector_test', "a{$character}b");
+                $types[$sqlType] = ["inspector_test.{$quoted}", null];
+                $types["{$sqlType}[]"] = ["inspector_test.{$quoted}[]", "inspector_test.{$quoted}"];
+
+                $schema = sprintf('"inspector%stest"', str_replace('"', '""', $character));
+                $sqlType = $addDomain("inspector{$character}test", 'my_type');
+                $types[$sqlType] = ["{$schema}.my_type", null];
+                $types["{$sqlType}[]"] = ["{$schema}.my_type[]", "{$schema}.my_type"];
+            }
+
+            // Any other part is not quoted.
+            foreach (['MyType', 'a-b', 'a$b', 'a{b', 'État'] as $name) {
+                $domains = [
+                    [$addDomain('inspector_test', $name), "inspector_test.{$name}"],
+                    [$addDomain("inspector_test_{$name}", 'my_type'), "inspector_test_{$name}.my_type"],
+                ];
+
+                foreach ($domains as [$sqlType, $reported]) {
+                    $types[$sqlType] = [$reported, null];
+                    $types["{$sqlType}[]"] = ["{$reported}[]", $reported];
+                }
+            }
+            // A name starting with '_' is not an array, and an array is not always named '_' and its element type.
+            $sqlType = $addDomain('inspector_test', '_a');
+            $types[$sqlType] = ['inspector_test._a', null];
+            $types["{$sqlType}[]"] = ['inspector_test._a[]', 'inspector_test._a'];
+            $types["{$addDomain('inspector_test', 'a')}[]"] = ['inspector_test.a[]', 'inspector_test.a'];
+
+            $this->assertTypeNames($types);
+        } finally {
+            foreach ($schemas as $schema) {
+                $connection->executeAnonymousQuery(
+                    sprintf('drop schema %s cascade', $connection->escapeIdentifier($schema))
+                );
+            }
+        }
     }
 
     /**
@@ -288,7 +396,7 @@ final class InspectorTest extends FoundationSessionTestCase
     }
 
     /**
-     * The type name as getTableFieldInformation() reports it, and its category; null for an unknown type.
+     * The type name, as testTypeNames() checks it, and category; null for an unknown type.
      *
      * @throws FoundationException from getInspector() / getTypeInformation() / getTypeCategory()
      */
@@ -296,12 +404,18 @@ final class InspectorTest extends FoundationSessionTestCase
     {
         $inspector = $this->getInspector();
         $someone = $inspector->getTypeInformation('someone', 'inspector_test');
+        $someoneArray = $inspector->getTypeInformation('_someone', 'inspector_test');
         self::assertNotNull($someone);
+        self::assertNotNull($someoneArray);
 
         self::assertSame(['name' => 'int4', 'category' => 'N'], $inspector->getTypeCategory(23));
         self::assertSame(
             ['name' => 'inspector_test.someone', 'category' => 'C'],
             $inspector->getTypeCategory($someone['oid'])
+        );
+        self::assertSame(
+            ['name' => 'inspector_test.someone[]', 'category' => 'A'],
+            $inspector->getTypeCategory($someoneArray['oid'])
         );
         self::assertNull($inspector->getTypeCategory(1));
     }
@@ -400,17 +514,19 @@ final class InspectorTest extends FoundationSessionTestCase
     {
         $connection = $this->getSession()->getConnection();
         $inspector = $this->getInspector();
-        $someone = $inspector->getTypeInformation('someone', 'inspector_test');
         $rating = $inspector->getTypeInformation('sponsor_rating', 'inspector_test');
-        self::assertNotNull($someone);
         self::assertNotNull($rating);
-        // Each function gives a wrong result if called: format() 'shadowed', array_agg() {}, unnest() no row,
-        // count() -1.
+        // Each function gives a wrong result if called: replace() 'shadowed', array_agg() {}, unnest() no row,
+        // count() -1. replace() quotes a part holding a double quote, as both parts of
+        // "inspector_test_shadow""q"."a""b".
         $connection->executeAnonymousQuery(<<<SQL
             drop schema if exists inspector_test_shadow cascade;
             create schema inspector_test_shadow;
-            create function inspector_test_shadow.format(text, name, name) returns text
+            create function inspector_test_shadow.replace(text, text, text) returns text
                 language sql as \$\$select 'shadowed'\$\$;
+            drop schema if exists "inspector_test_shadow""q" cascade;
+            create schema "inspector_test_shadow""q";
+            create domain "inspector_test_shadow""q"."a""b" as int4;
             create function inspector_test_shadow.keep_names(name[], name) returns name[]
                 language sql as \$\$select \$1\$\$;
             create aggregate inspector_test_shadow.array_agg(name)
@@ -424,6 +540,8 @@ final class InspectorTest extends FoundationSessionTestCase
             SQL);
 
         try {
+            $quoted = $inspector->getTypeInformation('a"b', 'inspector_test_shadow"q');
+            self::assertNotNull($quoted);
             $connection->executeAnonymousQuery('set search_path = inspector_test_shadow, pg_catalog');
 
             $relations = [];
@@ -432,14 +550,9 @@ final class InspectorTest extends FoundationSessionTestCase
             }
             self::assertSame(3, $relations['inspector_test'] ?? null, 'count()');
             self::assertSame(
-                ['int4', 'inspector_test._someone', '_timestamptz'],
-                $inspector->getTableFieldInformation($this->getTableOid('with_simple_pk'))->slice('type'),
-                'format()'
-            );
-            self::assertSame(
-                ['name' => 'inspector_test.someone', 'category' => 'C'],
-                $inspector->getTypeCategory($someone['oid']),
-                'format()'
+                ['name' => '"inspector_test_shadow""q"."a""b"', 'category' => 'N'],
+                $inspector->getTypeCategory($quoted['oid']),
+                'replace()'
             );
             self::assertSame(
                 ['with_complex_pk_id', 'another_id'],
@@ -452,7 +565,9 @@ final class InspectorTest extends FoundationSessionTestCase
                 'array_agg()'
             );
         } finally {
-            $connection->executeAnonymousQuery('reset search_path; drop schema if exists inspector_test_shadow cascade');
+            $connection->executeAnonymousQuery(
+                'reset search_path; drop schema if exists inspector_test_shadow, "inspector_test_shadow""q" cascade'
+            );
         }
     }
 
@@ -567,6 +682,70 @@ final class InspectorTest extends FoundationSessionTestCase
         }
 
         return $fixture;
+    }
+
+    /**
+     * Each type, given as SQL type => [reported name, element type getSubType() gives or null], is reported by its name
+     * by the three methods; the name, quoted by PgTypeName, is the type, and getSubType() reads it as expected.
+     *
+     * @param array<string, array{string, ?string}> $types
+     *
+     * @throws ConnectionException|FoundationException|SqlException from executeAnonymousQuery() and the inspector calls
+     */
+    private function assertTypeNames(array $types): void
+    {
+        $columns = [];
+        $expectedFields = [];
+        foreach (array_values($types) as $position => [$name]) {
+            $columns[] = sprintf('c%d %s', $position, array_keys($types)[$position]);
+            $expectedFields["c{$position}"] = $name;
+        }
+        $this->getSession()->getConnection()->executeAnonymousQuery(
+            sprintf('create table inspector_test.type_names (%s)', implode(', ', $columns))
+        );
+
+        $inspector = $this->getInspector();
+        $tableOid = $this->getTableOid('type_names');
+        $composite = $inspector->getCompositeInformation($this->queryOid(
+            sprintf('select reltype as oid from pg_catalog.pg_class where oid = %d', $tableOid)
+        ));
+
+        self::assertSame(array_values($expectedFields), $inspector->getTableFieldInformation($tableOid)->slice('type'));
+
+        $compositeFields = [];
+        foreach ($composite as $field) {
+            $compositeFields[$field['name']] = $field['type'];
+        }
+        self::assertSame($expectedFields, $compositeFields);
+
+        foreach (array_values($types) as $position => [$name, $subType]) {
+            $typeOid = $this->queryOid(sprintf(
+                "select atttypid as oid from pg_catalog.pg_attribute where attrelid = %d and attname = 'c%d'",
+                $tableOid,
+                $position
+            ));
+
+            self::assertSame($name, $inspector->getTypeCategory($typeOid)['name'] ?? null);
+            self::assertSame(
+                $typeOid,
+                $this->queryOid(sprintf('select pg_typeof(NULL::%s)::oid as oid', PgTypeName::quote($name))),
+                $name
+            );
+            self::assertSame($subType ?? $name, PgArray::getSubType($name));
+        }
+    }
+
+    /**
+     * The oid the query gives in its oid column.
+     *
+     * @throws FoundationException from getSession() / the query
+     */
+    private function queryOid(string $sql): int
+    {
+        $oid = $this->getSession()->getQueryManager()->query($sql)->current()['oid'] ?? null;
+        self::assertIsInt($oid);
+
+        return $oid;
     }
 
     /**

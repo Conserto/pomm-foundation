@@ -68,7 +68,7 @@ Registered in `SessionBuilder::initializeConverterHolder()`. Each converter impl
 
 **ConverterHolder ownership** — the Foundation `SessionBuilder::postConfigure()` passes `clone $this->converterHolder` to every `ConverterPooler`, so each session sees a distinct holder instance and session-level `registerConverter` calls do not leak. The clone is **shallow**: the `ConverterInterface` objects inside the holder are shared across sessions. That is fine for the built-in leaf converters (they are stateless), but note that `ArrayTypeConverter` subclasses cache their sub-converter lookups on the instance — a session that overrides a built-in type with its own converter will still see the originally-cached leaf if the array/composite/hstore converter was already used by another session. Replacing built-in leaf types per-session is therefore only reliable on fresh sessions.
 
-Known limitation documented in README: `ConvertedResultIterator` can't resolve custom composite types defined outside the `public` schema (`pg_type` doesn't return the schema).
+`ConvertedResultIterator` reads the type of each result field from its oid through `Internal\TypeCatalog` (one read of `pg_type` per database and request, or process for a worker, shared by its connections, read again for an unknown oid), not `pg_field_type()`: a type outside `pg_catalog` is looked up qualified by its schema first, both parts quoted (`"b"."status"`, which the `ConverterHolder` finds under any spelling: `b.status`, `public."my.type"`), then by its name alone (`status`).
 
 ### Query parameter conversion
 

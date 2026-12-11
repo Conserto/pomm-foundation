@@ -61,11 +61,6 @@ This package uses [PHPUnit](https://phpunit.de/) as unit test framework. The tes
 
 Making your test class extend one of these grants it a `buildSession` method that returns a newly created session. Subclasses must implement `initializeSession(Session $session)` (even as an empty method). It is often a good idea to provide a fixture class as a session client — `initializeSession` is the right place to register it.
 
-## Known bugs
-
-Unfortunately there is a bug we can not fix easily or without degrading performances of the whole stack:
-* The `ConvertedResultIterator` can not recognize custom composite types when they are defined in schemas other than `public`. This is because the `pg_type` function does not return the schema the type belongs to. There are not turns around unless the schema is inspected manually by issuing a lot of queries. (see #53)
-
 ## License
 
 Foundation is released under the MIT license — see [LICENSE](LICENSE). Original copyright © 2014 Grégoire HUBERT, fork maintenance © 2022-present Conserto.

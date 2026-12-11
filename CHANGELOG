@@ -16,6 +16,14 @@
  * Inspector::getTypeEnumValues() and getCompositeInformation() resolve a domain, even over a domain, to its enum or composite type
  * A converter is also found under its type name quoted ("Status" for Status, "public"."my_type") or with or without pg_catalog
  * PgFloat writes float4 / float8 with all their digits under another spelling too ("float8", pg_catalog."float8"), not 15
+ * BC BREAK - Inspector type names read back: schema.type[] for a user array, qualified composite fields, "char", quoted parts. See UPGRADE-5.0.md
+ * Fix PgArray reading a type name with a line break: public."a<LF>b"[] is an array, int4[]<LF> is not
+ * BC BREAK - Read a result field with the converter of its type qualified by its schema (b.status) if registered, else bare. See UPGRADE-5.0.md
+ * A result field of a type dropped before the catalog read it raises a FoundationException: PHP crashed reading its type
+ * A request using several databases reads the type catalog once for each, one query more for each other database
+ * BC BREAK - Read the type of a $*::type parameter as PostgreSQL does: INT4 as int4, Status as status, public."my type" whole. See UPGRADE-5.0.md
+ * Fix $*::numeric(10,2)[] and $*::int4[3] read as a scalar type: a type modifier is dropped and [3] read as []. See UPGRADE-5.0.md
+ * Fix $*::type parameters failing for SQL aliases and types of several words (bigint, double precision[], timestamp with time zone[]). See UPGRADE-5.0.md
 
 == VERSION 5.0.0
 
