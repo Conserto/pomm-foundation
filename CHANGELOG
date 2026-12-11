@@ -23,6 +23,7 @@
  * A request using several databases reads the type catalog once for each, one query more for each other database
  * BC BREAK - Read the type of a $*::type parameter as PostgreSQL does: INT4 as int4, Status as status, public."my type" whole. See UPGRADE-5.0.md
  * Fix $*::numeric(10,2)[] and $*::int4[3] read as a scalar type: a type modifier is dropped and [3] read as []. See UPGRADE-5.0.md
+ * Fix $*::type parameters failing for SQL aliases and types of several words (bigint, double precision[], timestamp with time zone[]). See UPGRADE-5.0.md
 
 == VERSION 5.0.0
 

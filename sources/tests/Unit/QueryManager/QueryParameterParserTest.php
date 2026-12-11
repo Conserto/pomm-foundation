@@ -73,7 +73,7 @@ final class QueryParameterParserTest extends FoundationSessionTestCase
      * @throws FoundationException
      */
     #[TestWith(['select $*::Zstatus', ['Zstatus']])]
-    #[TestWith(['select $*::BIGINT, $*::Unknown[]', ['BIGINT', 'Unknown[]']])]
+    #[TestWith(['select $*::NOPE, $*::Unknown[]', ['NOPE', 'Unknown[]']])]
     #[TestWith(['select $*::public."other type"', ['public.other']])]
     #[TestWith(['select $*::"x$y"', ['x']])]
     #[TestWith(['select $*::Public.Zstatus', ['Public.Zstatus']])]
@@ -86,16 +86,16 @@ final class QueryParameterParserTest extends FoundationSessionTestCase
     /**
      * Text after '::' that is not a type name followed by the end of the type is read as 5.0 read it. A $* is always
      * another parameter, as orderParameters() numbers it: an unclosed quote stops there, and so does a name (INT4$*),
-     * which PostgreSQL would read on ($1::INT4$2 is the type int4$2).
+     * which PostgreSQL would read on ($1::INT4$2 is the type int4$2). numeric(10,2) gives numeric, timestamp with time
+     * zone gives timestamp, which have a converter (PostgreSQL is not asked).
      *
      * @param list<string> $expected
      * @throws FoundationException
      */
-    #[TestWith(['select $*::bigint, $*::double precision, $*::numeric(10,2)', ['bigint', 'double', 'numeric']])]
-    #[TestWith(['select $*::character varying, $*::timestamp with time zone', ['character', 'timestamp']])]
+    #[TestWith(['select $*::numeric(10,2), $*::timestamp with time zone', ['numeric', 'timestamp']])]
     #[TestWith(['select $*::a.b.c, $*::"a"b, $*::1abc, $*::Status.', ['a.b.c', 'ab', '1abc', 'Status.']])]
     #[TestWith(['select $*::"abc, $*::INT4 ", 1', ['abc', 'int4']])]
-    #[TestWith(['select $*::"a$*::INT4"', ['a', 'INT4']])]
+    #[TestWith(['select $*::"a$*::int4"', ['a', 'int4']])]
     #[TestWith(['select $*::INT4$*::INT4', ['int4', 'int4']])]
     #[TestWith(['select $*::int4[', ['int4']])]
     #[TestWith(['select $*::Status$x.a.b', ['Status']])]
@@ -105,9 +105,9 @@ final class QueryParameterParserTest extends FoundationSessionTestCase
     }
 
     /**
-     * A type of several words is read as its first word, followed by [] too: only PostgreSQL could tell its words from
-     * the rest of the query (a CAST to an array type). PATTERN marks it (<incomplete>) when it ends with [] after an
-     * unquoted name without schema, as SQL's keywords are, not after a subscript ([1]) or another name.
+     * A type of several words ending with [] after an unquoted name without schema, as SQL's keywords are, is marked
+     * by PATTERN (<incomplete>) and asked to PostgreSQL, though its first word has a converter: it reads the type, or
+     * the words as the rest of the query (a CAST to an array type). Not after a subscript ([1]) or another name.
      *
      * @throws FoundationException|\ReflectionException
      */
@@ -119,7 +119,7 @@ final class QueryParameterParserTest extends FoundationSessionTestCase
             . 'cast($*::"Status" as text[]), cast($*::PG_CATALOG.INT4 as text[]), $*::Timestamp with time zone';
 
         self::assertSame(
-            ['timestamp', 'Double', 'character', 'timestamp', 'interval', 'timestamp', 'timestamp', 'text', 'int4', 'int4[]', '"Status"', 'pg_catalog.int4', 'timestamp'],
+            ['timestamptz[]', 'float8[]', 'varchar[]', 'timestamptz[]', 'interval[]', 'timestamptz[]', 'timestamptz[][]', 'text', 'int4', 'int4[]', '"Status"', 'pg_catalog.int4', 'timestamp'],
             $this->parser()->getParametersType($sql)
         );
 
@@ -213,7 +213,8 @@ final class QueryParameterParserTest extends FoundationSessionTestCase
     }
 
     /**
-     * The session is asked only for a type 5.0 read otherwise: a parser without session still reads the other ones.
+     * Without session, the converters are needed only for a type 5.0 read otherwise: a parser without session still
+     * reads the other ones, without asking PostgreSQL.
      *
      * @throws FoundationException
      */
@@ -222,6 +223,8 @@ final class QueryParameterParserTest extends FoundationSessionTestCase
         $parser = new QueryParameterParser(null);
 
         self::assertSame(['int4[]', 'public.my_type', ''], $parser->getParametersType('select $*::int4[], $*::public.my_type, $*'));
+        // PostgreSQL is not asked either: the types are read as in 5.0.
+        self::assertSame(['bigint', 'double'], $parser->getParametersType('select $*::bigint, $*::double precision'));
 
         $this->expectException(FoundationException::class);
         $parser->getParametersType('select $*::INT4');
