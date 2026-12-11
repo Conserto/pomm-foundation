@@ -21,6 +21,8 @@
  * BC BREAK - Read a result field with the converter of its type qualified by its schema (b.status) if registered, else bare. See UPGRADE-5.0.md
  * A result field of a type dropped before the catalog read it raises a FoundationException: PHP crashed reading its type
  * A request using several databases reads the type catalog once for each, one query more for each other database
+ * BC BREAK - Read the type of a $*::type parameter as PostgreSQL does: INT4 as int4, Status as status, public."my type" whole. See UPGRADE-5.0.md
+ * Fix $*::numeric(10,2)[] and $*::int4[3] read as a scalar type: a type modifier is dropped and [3] read as []. See UPGRADE-5.0.md
 
 == VERSION 5.0.0
 
